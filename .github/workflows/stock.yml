@@ -1,0 +1,36 @@
+name: Refresh vinyl listings
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: refresh-vinyl-stock
+jobs:
+  stock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -B -m unittest discover -s tests -p stock_test.py
+      - name: Fetch public listings and validate all shops
+        run: |
+          set -eo pipefail
+          node --input-type=module -e 'import {sharedCatalogueToken} from "./config.js"; process.stdout.write(sharedCatalogueToken)' |
+            python3 scripts/stock.py --fetch --sellers "$RUNNER_TEMP/catalogue"
+          node --test tests/vinyl.test.js
+      - name: Publish only the validated stock files
+        run: |
+          set -eu
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          ref=refs/heads/stock-snapshots
+          parent=()
+          if git ls-remote --exit-code origin "$ref" >/dev/null; then
+            git fetch --no-tags --depth=1 origin "$ref"
+            parent=(-p FETCH_HEAD)
+          fi
+          git read-tree --empty
+          git add -f -- stock/index.json stock/offers-*.json.gz
+          commit=$(git commit-tree "$(git write-tree)" "${parent[@]}" -m "Update public vinyl inventory")
+          git push origin "$commit:$ref"

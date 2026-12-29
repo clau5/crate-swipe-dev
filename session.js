@@ -39,7 +39,7 @@ export function wantRecord(w) {
   const b = w.basic_information || {};
   if (!Number.isSafeInteger(w.id) || w.id <= 0) throw Error('Invalid wantlist entry');
   return {id:w.id,masterId:b.master_id || 0,artist:(b.artists || []).map(x=>x.anv||x.name).join(', '),
-    title:b.title,year:b.year,label:b.labels?.[0]?.name,catno:b.labels?.[0]?.catno,
+    title:b.title,year:b.year,cover:b.thumb||b.cover_image,label:b.labels?.[0]?.name,catno:b.labels?.[0]?.catno,
     vinyl:b.formats?.some(f=>f.name==='Vinyl'),notes:w.notes, rating:w.rating};
 }
 
@@ -106,7 +106,7 @@ export class SessionDiscoveries {
         this.wanted.set(id,source.masterId || 0);
         const [label,catno] = (source.label || '').split(' · ');
         record = {id,masterId:source.masterId || 0,artist:source.artist,title:source.releaseTitle,
-          label,catno,year:source.year,notes,created:true};
+          label,catno,year:source.year,cover:source.thumb||source.cover,vinyl:true,notes,created:true};
       } else {
         record = await this.latest(id);
         if (typeof record?.notes === 'string') {

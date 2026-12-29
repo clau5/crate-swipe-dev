@@ -1,212 +1,349 @@
-import {likedNotes,trackKey} from './session.js';
-import {flattenTracks,artistString} from './core.js';
+import {guestStatus,trackKey,noteFor} from './session.js';
+import {releaseToSongs} from './core.js';
+import {createLookup,songRecord,records} from './shop-lookup.js';
 
-const countRecords=n=>n+(n===1?' record':' records');
-const $ = s=>document.querySelector(s);
-const element = (tag,text,cls) => {
-  const node=document.createElement(tag);
-  if (text) node.textContent=text;
-  if (cls) node.className=cls;
-  return node;
+const $=s=>document.querySelector(s);
+const el=(tag,text,cls)=>{
+  const n=document.createElement(tag);
+  if(text!=null)n.textContent=text;
+  if(cls)n.className=cls;
+  return n;
 };
-function link(text,url) {
-  const a=element('a',text+' ↗'); a.href=url; a.target='_blank'; a.rel='noopener noreferrer';
+function button(label,fn,cls='pill') {
+  const b=el('button',label,cls);
+  b.type='button'; b.onclick=fn; return b;
+}
+function link(text,url,cls) {
+  const a=el('a',text+' ↗',cls);a.href=url;a.target='_blank';a.rel='noopener noreferrer';
   return a;
 }
-function searchLinks(record,track) {
-  const bar=element('div',null,'shop-links');
-  const query=[track?.artist||record.artist,track?.title||record.title].filter(Boolean).join(' ');
-  if(record.vinyl!==false) bar.append(link('Discogs','https://www.discogs.com/sell/release/'+record.id));
-  if (query) {
-    const q=encodeURIComponent(query);
-    bar.append(link('All vinyl','https://www.discogs.com/sell/list?format=Vinyl&q='+q),
-      link('Dancing Vinyl','https://dancingvinyl.com/catalog?status=in_stock&q='+q),
-      link('Yoyaku','https://yoyaku.io/?s='+q+'&post_type=product'));
-  }
+function searchLinks(row,track) {
+  const bar=el('div',null,'shop-links');
+  const q=encodeURIComponent([track?.artist||row.artist,track?.title||row.title].filter(Boolean).join(' '));
+  if(row.vinyl!==false)bar.append(link('Discogs','https://www.discogs.com/sell/release/'+row.id));
+  if(q)bar.append(link('All vinyl','https://www.discogs.com/sell/list?format=Vinyl&q='+q),
+    link('Dancing Vinyl','https://dancingvinyl.com/catalog?status=in_stock&q='+q),
+    link('Yoyaku','https://yoyaku.io/?s='+q+'&post_type=product'));
   return bar;
 }
-function offerCard(o) {
-  const a=link('',o.url); a.className='shop-offer';
-  const date = /^\d{4}-\d{2}-\d{2}$/.test(o.status) ? o.status : '';
-  const status=o.status==='shop'?'Barcelona stock · confirm pickup':o.status==='listed'?'Barcelona seller · ask about pickup':date?'Ships from '+date:'Order online';
-  const cuts=o.reasons.filter(r=>r.startsWith('Track · ') || (r.startsWith('Check mix · ') &&
-    !o.reasons.includes(r.replace('Check mix · ','Track · '))));
-  a.replaceChildren(element('strong',o.shop+'  ↗'),element('b','€'+Number(o.price).toFixed(2)),
-    element('span',o.artist+' — '+o.title),element('small',cuts.join(' / ') || o.reasons[0]),
-    element('small',status,'availability'));
-  return a;
+const count=n=>n+(n===1?' record':' records');
+const money=o=>'€'+Number(o.price).toFixed(2).replace(/\.00$/,'');
+const date=(iso,year=true)=>new Date(iso+'T00:00:00Z').toLocaleDateString('en-GB',
+  {day:'numeric',month:'short',year:year?'numeric':undefined,timeZone:'UTC'});
+const verified=(row,o)=>o && (!row.likes.length || o.likedCount>0);
+function score(row,o) {
+  return verified(row,o) && o.percent!=null ? o.percent+'%' :
+    o.reasons.some(r=>r.startsWith('Check mix')) ? 'Check mix' : 'Check tracks';
+}
+function description(row,o) {
+  if(!o)return row.title;
+  const title=o.exact?'Same release':'On '+o.title;
+  if(!verified(row,o))return 'Check track version · '+o.title;
+  return [title,o.total && o.percent!=null?o.count+' of '+o.total+' tracks':''].filter(Boolean).join(' · ');
 }
 
-export function setupLibrary({getModel,reviewItems,loadRelease,connect}) {
-  const sheet=$('#session'), results=$('#libraryRows'), query=$('#libraryQuery');
-  let page='session', selection=null, inspectedId=null, stock=null, loading=false, failed=false, revision='';
-  const checked=new Map();
-  const button=(label,action)=>{
-    const b=element('button',label,'pill');b.onclick=action;return b;
+export function setupLibrary({getModel,reviewItems,loadRelease,connect,play,like,actionModel,busy,notice,artwork,isPlaying}) {
+  const sheet=$('#session'),results=$('#libraryRows'),query=$('#libraryQuery');
+  const intro=$('#libraryIntro'),scanButton=$('#scanTracks'),scanInfo=$('#scanStatus');
+  // This native dialog sits above the existing sheet, without moving the audio player.
+  const detail=el('dialog',null,'listing');
+  detail.setAttribute('aria-labelledby','listingTitle');
+  document.body.append(detail);
+  let page='session',previous,revision='',scan,selected=null,frame;
+  const lookup=createLookup(loadRelease,schedule);
+  function schedule() {
+    if(!sheet.open || frame)return;
+    frame=requestAnimationFrame(()=>{
+      frame=null;
+      if(!sheet.open)return;
+      if(page==='session')updateBadges();else paint();
+      if(detail.open && selected)renderDetail();
+    });
+  }
+  function stopScan(){scan=null;}
+  sheet.addEventListener('close',()=>{stopScan();detail.close();});
+  detail.addEventListener('close',()=>{selected=null;});
+  detail.onclick=e=>{
+    if(e.target===detail && e.clientY<detail.getBoundingClientRect().top) detail.close();
   };
-  function records() {
-    const model=getModel();
-    const rows=new Map();
-    if (!model.isGuest) for (const r of model.records.values()) {
-      if (!r) continue;
-      const tracks=likedNotes(r.notes).map(line=>{
-        const parts=line.split(' · ');
-        return {artist:parts[0]==='Video'?'':parts.at(-2),title:parts.at(-1),line};
-      });
-      rows.set(r.id,{...r,tracks});
+  function badge(b,row,offers=lookup.offers(row)) {
+    const o=offers[0];
+    b.className='find-vinyl result';b.replaceChildren();
+    if(lookup.loading || (lookup.reading.has(row.id) && !o?.exact)){
+      b.classList.add('pending');b.append(el('span',null,'checking'),'Checking shops…');
+    } else if(o){
+      const label=score(row,o);
+      b.append(el('span',label,'score'+(label.endsWith('%')?'':' uncertain')),
+        el('span',o.shop,'seller'),el('span',money(o),'price'),el('span','↗','arrow'));
+    } else b.textContent=lookup.failed?'Retry shop search':'Search vinyl ↗';
+    b.setAttribute('aria-label',o?[row.title,score(row,o),o.shop,money(o),'Show details'].join(' · '):b.textContent);
+    b.onclick=()=>openDetail(row);
+  }
+  function updateBadges() {
+    const items=reviewItems();
+    for(const b of $('#sessionRows').querySelectorAll('[data-vinyl]')){
+      const s=items[b.dataset.vinyl];
+      if(s)badge(b,songRecord(s));
     }
-    if (page==='vinyl') for (const s of reviewItems()) {
-      const id=s.wantedReleaseId || s.releaseId;
-      if (!rows.has(id)) rows.set(id,{id,artist:s.artist,title:s.releaseTitle,year:s.year,catno:s.label?.split(' · ')[1],tracks:[]});
-      const r=rows.get(id);
-      const title=s.trackTitle||s.videoTitle;
-      if (!r.tracks.some(t=>t.title===title)) r.tracks.push({artist:s.artist,title,line:[s.position,s.artist,title].filter(Boolean).join(' · ')});
+  }
+  function matchingSongs(row) {
+    const info=lookup.details.get(row.id);
+    if(!info)return [];
+    return releaseToSongs(info.rel,null,{seenVid:new Set(),seenKey:new Set(),stats:{}});
+  }
+  function resolveSong(row,t,songs) {
+    if(t?.song)return t.song;
+    if(!t)return songs[0];
+    return songs.find(s=>noteFor(s)==='Crate Swipe ♥ '+t.line);
+  }
+  async function listen(row,track) {
+    if(track?.song)return play(track.song);
+    const model=getModel(),tab=page;
+    try{await lookup.read(row.id);}catch{}
+    if(!sheet.open || tab!==page || model!==getModel())return;
+    const s=resolveSong(row,track,matchingSongs(row));
+    if(s)play(s);
+    else {openDetail(row);notice('No matching preview for this track.');}
+    schedule();
+  }
+  function makeRow(row,mode,i,offers) {
+    const session=mode==='session', shop=mode==='vinyl',o=offers[0];
+    const t=o?.likedCount ? row.likes[o.liked.indexOf(true)] : row.likes[0];
+    const s=t?.song, target=s && actionModel(s);
+    const title=(mode==='wants'?row.title:t?.title||row.title)||'Release #'+row.id;
+    const line=mode==='wants'?[row.artist,row.year].filter(Boolean).join(' · '):t?.artist||row.artist;
+    const more=row.likes.length>1?' +'+(row.likes.length-1):'';
+    const caption=session?row.title:shop?description(row,o):
+      t?'Liked track · '+t.title+more:[row.label,row.catno].filter(Boolean).join(' · ')||'Open record';
+    const node=el('div',null,'find-row');
+    const active=s && isPlaying(s);
+    const audio=button(null,()=>listen(row,t),'find-play'+(active?' playing':''));
+    audio.setAttribute('aria-label',(active?'Pause ':'Replay ')+(t?.title||title));
+    const art=el('span',null,'find-art'),cover=artwork(row.cover||s?.cover);
+    if(cover){
+      const img=new Image();img.loading='lazy';img.alt='';img.src=cover;
+      img.onerror=()=>img.remove();art.append(img);
     }
-    return [...rows.values()];
+    const playBadge=el('span',active?'Ⅱ':null,'replay-badge');
+    if(!active){
+      const icon=new Image(14,14);icon.src='assets/icons/play.svg';icon.alt='';playBadge.append(icon);
+    }
+    art.append(playBadge);
+    const info=el('span',null,'find-info');
+    info.append(el('b',title),el('span',line),el('span',caption));
+    if(session){
+      if(target.isGuest && !getModel().isGuest) info.append(el('span',guestStatus(s,getModel().username)==='failed'?'Not saved · retry available':'Waiting to save','record-note'));
+      if(row.shared>1)info.append(el('span',row.shared+' liked tracks on this record','record-note'));
+    }
+    audio.append(art,info);
+    const heart=button(null,()=>s && row.likes.length===1 ? like(s) : openDetail(row),'like'+(t?' on':''));
+    heart.setAttribute('aria-label',s && row.likes.length===1?'Unlike '+t.title:'View tracks on '+title);
+    heart.setAttribute('aria-busy',String(!!target?.busy(s)));
+    heart.disabled=!!target && (target.busy(s)||target.health!=='ready'||busy());
+    const icon=new Image(24,24);icon.alt='';icon.src='assets/icons/heart-'+(t?'filled':'outline')+'.svg';
+    heart.append(icon);
+    const result=button(null,null);
+    badge(result,row,offers);
+    if(session){audio.dataset.play=i;heart.dataset.remove=i;result.dataset.vinyl=i;}
+    else {
+      node.dataset.record=row.id;
+      // The cover plays. Tapping the release copy opens the complete record.
+      const copy=button(null,()=>openDetail(row),'record-copy');
+      copy.append(info);audio.classList.add('cover-button');node.append(audio,copy,heart,result);return node;
+    }
+    node.append(audio,heart,result);return node;
   }
-  function shopsFor(song) {
-    selection=song;
-    switchTo('vinyl',true);
+  function sessionRows(items) {
+    const totals=new Map();
+    for(const s of items){
+      const id=s.wantedReleaseId||s.releaseId;
+      totals.set(id,(totals.get(id)||0)+1);
+    }
+    $('#sessionRows').replaceChildren(...items.map((s,i)=>{
+      const row=songRecord(s);
+      row.shared=totals.get(s.wantedReleaseId||s.releaseId);
+      return makeRow(row,'session',i,lookup.offers(row));
+    }));
   }
-  async function getStock() {
-    if (stock || loading) return;
-    loading=true;failed=false;
-    try { stock=await (await import('./vinyl.js')).loadIndex(); }
-    catch { failed=true; }
-    finally { loading=false;if (page==='vinyl') paint(); }
+  function openDetail(row) {
+    selected={row,url:null};
+    renderDetail();
+    if(!detail.open)detail.showModal();
+    detail.scrollTop=0;
+    lookup.lookup(row);
   }
-  // A full scan can involve hundreds of calls. Start only on request, reuse
-  // IndexedDB via loadRelease and pause as soon as the user leaves this view.
-  let scan=null;
-  const scanButton=$('#scanTracks'), scanInfo=$('#scanStatus');
-  const stopScan=()=>{scan=null;};
-  sheet.addEventListener('close',stopScan);
+  function renderDetail(){
+    const {row,url}=selected, offers=lookup.offers(row);
+    const o=offers.find(item=>item.url===url)||offers[0];
+    const scroll=detail.scrollTop, focus=detail.contains(document.activeElement)?document.activeElement?.dataset.focus:null;
+    const expanded=!!detail.querySelector('details[open]');
+    const title=el('h2',o?.title||row.title||'Release #'+row.id);title.id='listingTitle';
+    const close=button('×',()=>detail.close(),'close');close.setAttribute('aria-label','Close listing');close.autofocus=true;
+    detail.replaceChildren(el('div',null,'rule'),close,el('p',o?.shop||'VINYL SEARCH','eyebrow'),title);
+    const meta=o?[o.artist,'Vinyl',o.sku]:[row.artist,row.year,row.catno];
+    detail.append(el('p',meta.filter(Boolean).join(' · '),'meta'));
+    const tracks=lookup.details.get(row.id)?.tracks||[];
+    if(o){
+      const top=el('div',null,'bar-top'), label=score(row,o);
+      const text=o.exact?'Same Discogs release':o.total && o.percent!=null && verified(row,o)?
+        o.count+' of '+o.total+' tracks from '+row.title:
+        o.likedCount?'Liked track found · Full overlap unknown':'Track version unconfirmed';
+      top.append(el('span',label,'score'+(label.endsWith('%')?'':' uncertain')),el('span',text));detail.append(top);
+    }else{
+      detail.append(el('p',lookup.loading||lookup.reading.has(row.id)?'Checking shops…':
+        lookup.failed?'Shop lookup failed. Use a direct search or retry.':'No verified listing yet. Try a direct search.','when'));
+    }
+    const songs=matchingSongs(row);
+    for(const [i,t] of (tracks.length?tracks:row.likes).entries()) {
+      const heart=row.likes.find(l=>l.title===t.title && (!l.position || l.position===t.position));
+      const hit=o && (tracks.length?o.matches[i]:o.liked[i]||null);
+      const cut=el('div',null,'cut');
+      const s=heart?.song||songs.find(song=>song.conf==='high'&&song.position===t.position&&song.trackTitle===t.title);
+      const name=s?button('▶  '+t.title,()=>{detail.close();play(s);},'cut-play'):el('strong',t.title);
+      const status=hit?'Included':hit===false && o.percent!=null?(o.release?'Missing':'Not listed'):o?'Check':'';
+      const flag=el('span',(heart?'♥  ':'')+status,hit?'yes':'');
+      cut.append(el('span',t.position||'–'),name,flag);detail.append(cut);
+    }
+    if(!tracks.length && !lookup.reading.has(row.id))detail.append(button('Retry tracklist',()=>lookup.lookup(row)));
+    if(o){
+      const availability=o.status==='shop'?'Barcelona stock · Confirm pickup and format':
+        o.status==='listed'?'Barcelona seller · Ask about pickup':
+        /^\d{4}-\d{2}-\d{2}$/.test(o.status)?'Ships from '+date(o.status)+' · Check pickup with the shop':'Order online · Check availability';
+      detail.append(el('p',availability,'when'),link('Open '+o.shop+'  ·  '+money(o),o.url,'open-shop'),
+        el('p','Listing checked '+date(lookup.date),'sub'));
+      if(offers.length>1){
+        detail.append(el('p','MORE LISTINGS','eyebrow other'));
+        for(const other of offers.filter(item=>item!==o)) {
+          detail.append(button([score(row,other),other.shop,other.title,money(other)].join(' · '),()=>{
+            selected.url=other.url;renderDetail();detail.scrollTop=0;detail.querySelector('.close').focus({preventScroll:true});
+          },'other-offer'));
+        }
+      }
+    }
+    let tools=detail;
+    if(o && verified(row,o) && row.likes.length<2){
+      tools=el('details',null,'search-more');
+      tools.append(el('summary','More ways to search'));
+      tools.open=expanded;
+      detail.append(tools);
+    }
+    if(row.likes.length){
+      for(const t of row.likes){
+        const s=resolveSong(row,t,songs);
+        const line=el('div',null,'liked-tools');
+        line.append(el('span','♥ '+t.title));
+        if(s && (actionModel(s).isGuest?actionModel(s).has(s):actionModel(s).liked(s))) {
+          const remove=button('Unlike',()=>{detail.close();like(s);},'unlike');
+          remove.disabled=actionModel(s).busy(s)||actionModel(s).health!=='ready'||busy();
+          line.append(remove);
+        }
+        tools.append(line,searchLinks(row,t));
+      }
+    } else tools.append(searchLinks(row));
+    [...detail.querySelectorAll('button,a,summary')].forEach((n,i)=>n.dataset.focus=i);
+    if(focus!=null)detail.querySelector('[data-focus="'+focus+'"]')?.focus({preventScroll:true});
+    detail.scrollTop=scroll;
+  }
   function scanProgress(model) {
     const total=model.records.size;
     let done=0;
-    for (const id of model.records.keys()) if (checked.has(id)) done++;
+    for(const id of model.records.keys()) if(lookup.details.has(id))done++;
     scanButton.hidden=done===total;
-    scanButton.textContent=scan?'Pause scan':done?'Scan remaining tracklists':'Scan all tracklists';
-    scanInfo.textContent=done+' of '+total+' checked. '+(scan?'Keep this view open.':done===total?'Includes alternate releases and compilations.':'Large lists can take several minutes.');
-  }
-  async function checkTracks(row,model) {
-    if (checked.has(row.id)) return;
-    const rel=await loadRelease(row.id);
-    if (!rel || rel.id!==row.id || !Array.isArray(rel.tracklist) || getModel()!==model) throw Error();
-    const tracks=flattenTracks(rel.tracklist).map(t=>{
-      const artist=artistString(t.artists)||artistString(rel.artists)||row.artist;
-      return {title:t.title,artist,line:[artist,t.title].join(' · ')};
-    });
-    checked.set(row.id,tracks);
+    scanButton.textContent=scan?'Pause scan':done?'Scan remaining':'Scan all tracks';
+    scanInfo.textContent=done+' of '+total+' checked';
+    scanInfo.hidden=!scan && (done===0 || done===total);
   }
   scanButton.onclick=async()=>{
     if(scan){stopScan();paint();return;}
     const model=getModel(),job={};
-    scan=job;
-    scanProgress(model);
-    let count=0, failedReads=0;
-    for(const row of model.records.values()) {
-      if(!row || checked.has(row.id)) continue;
-      try { await checkTracks(row,model); }
-      catch { failedReads++; }
-      if(scan!==job || !sheet.open || getModel()!==model) return;
+    scan=job;scanProgress(model);
+    let n=0,failures=0;
+    for(const row of model.records.values()){
+      if(!row || lookup.details.has(row.id))continue;
+      try{await lookup.read(row.id);}catch{failures++;}
+      if(scan!==job || !sheet.open || getModel()!==model)return;
       scanProgress(model);
-      if(failedReads>=3) break;
-      if(++count%20===0 && sheet.scrollTop<30 && !query.value) paint();
+      if(failures>=3)break;
+      if(++n%20===0 && sheet.scrollTop<30 && !query.value)paint();
     }
     stopScan();paint();
-    if(failedReads) scanInfo.textContent+=' Some lookups failed. Retry to finish.';
+    if(failures)scanInfo.textContent+=' · Retry to finish';
   };
-  function switchTo(next,single=false) {
-    stopScan();
-    if (!single) selection=null;
-    inspectedId=null;
-    page=next; revision=''; query.value=''; sheet.scrollTop=0;
-    query.placeholder=page==='vinyl'?'Search artist, track, shop or ID':'Search artist, track, title or ID';
-    for(const b of sheet.querySelectorAll('[data-library]')) b.setAttribute('aria-pressed',String(b.dataset.library===page));
-    $('#sessionBody').hidden=page!=='session'; $('#libraryBody').hidden=page==='session';
+  function switchTo(next) {
+    stopScan();page=next;revision='';query.value='';sheet.scrollTop=0;
+    for(const b of sheet.querySelectorAll('[data-library]'))b.setAttribute('aria-pressed',String(b.dataset.library===page));
+    $('#sessionBody').hidden=page!=='session';$('#libraryBody').hidden=page==='session';
     $('#sessionTitle').textContent=page==='session'?'This session':page==='wants'?'Wantlist':'Find vinyl';
     $('#sessionKicker').textContent=page==='vinyl'?'BARCELONA & ONLINE':'THE RECORDS YOU FOUND';
-    if (page==='vinyl') getStock();
-    paint();
+    query.placeholder=page==='vinyl'?'Search artist, track or shop':'Search artist, track or release';
+    if(page!=='session' && (!getModel().isGuest || reviewItems().length))lookup.stock();
+    if(page==='session')updateBadges();else paint();
   }
   function paint() {
-    if (page==='session') return;
-    const model=getModel(), shopping=page==='vinyl';
-    const intro=$('#libraryIntro');
-    const canScan=shopping && stock && !selection && inspectedId===null && !model.isGuest && model.health==='ready' && model.records.size;
-    $('#scanControls').hidden=!canScan;
-    if(canScan) scanProgress(model);
+    if(page==='session')return;
+    const model=getModel(),shopping=page==='vinyl',term=query.value.trim().toLowerCase();
+    const focused=results.contains(document.activeElement)?document.activeElement:null;
+    const id=focused?.closest('[data-record]')?.dataset.record,cls=focused?.classList[0];
     results.replaceChildren();
-    query.hidden=inspectedId!==null || !!selection || (model.isGuest && !shopping);
-    if (!shopping && model.isGuest) {
-      intro.textContent='Connect to see your full Discogs wantlist. You can already look for vinyl using your guest likes.';
+    query.hidden=model.isGuest&&!shopping;
+    $('#scanControls').hidden=!shopping || !lookup.date || model.isGuest || model.health!=='ready' || !model.records.size;
+    if(!$('#scanControls').hidden)scanProgress(model);else scanInfo.hidden=true;
+    if(!shopping && model.isGuest) {
+      intro.textContent='Connect to see your full Discogs wantlist. Find vinyl already works with guest likes.';
       results.append(button('Connect Discogs',connect));return;
     }
-    if (!shopping && model.health!=='ready') {
-      intro.textContent=model.health==='loading'?'Refreshing your wantlist…':'Refresh your wantlist in Session to try again.';
-      return;
+    if(!shopping && model.health!=='ready'){
+      intro.textContent=model.health==='loading'?'Refreshing your wantlist…':'Refresh your wantlist in Session to try again.';return;
     }
-    let rows=records();
-    if (inspectedId!==null) {
-      rows=rows.filter(r=>r.id===inspectedId);
-      results.append(button('← Wantlist',()=>switchTo('wants')));
-    } else if (selection) {
-      const s=selection;
-      const track={artist:s.artist,title:s.trackTitle||s.videoTitle};
-      rows=[{id:s.releaseId,artist:s.artist,title:s.releaseTitle,catno:s.label?.split(' · ')[1],tracks:[{...track,line:track.title}]}];
-      results.append(button('← All vinyl matches',()=>switchTo('vinyl')));
-    }
-    const term=query.value.trim().toLowerCase();
+    const rows=records(model,reviewItems(),shopping);
     const matches=[];
-    for (const row of rows) {
-      // Keep a single-track search scoped to the heart, even after a full scan.
-      const tracks=selection ? row.tracks : [...row.tracks,...(checked.get(row.id)||[])];
-      const offers=shopping && stock ? stock.find(row,tracks) : [];
-      if (term && ![row.id,row.artist,row.title,row.catno,...tracks.map(t=>t.line),...offers.map(o=>[o.shop,o.title,o.artist].join(' '))].join(' ').toLowerCase().includes(term)) continue;
-      if (shopping && !selection && inspectedId===null && stock && !offers.length && !term) continue;
+    for(const row of rows){
+      const offers=lookup.offers(row);
+      const tracks=lookup.details.get(row.id)?.tracks||[];
+      if(term && ![row.id,row.artist,row.title,row.catno,...row.likes.map(t=>t.line),
+        ...tracks.map(t=>t.artist+' '+t.title),...offers.map(o=>o.shop+' '+o.title+' '+o.artist)].join(' ').toLowerCase().includes(term))continue;
+      if(shopping && !term && !offers.length && !lookup.failed)continue;
       matches.push({row,offers});
     }
-    if (shopping) {
-      intro.textContent=loading?'Checking Barcelona listings…':failed?'Couldn’t load the shop snapshot. Use the direct searches below.':
-        'Listings from '+stock.date+' · '+countRecords(matches.filter(m=>m.offers.length).length)+' with listings. Confirm stock, format and pickup with the shop.';
-      if (failed) results.append(button('Retry shop lookup',()=>{getStock();paint();}));
-      if (!matches.length && !loading) results.append(element('p','No matches yet. Search for a release or check its tracks from Wantlist.','small'));
-      if (loading && !selection) return;
-    } else intro.textContent=countRecords(matches.length)+' · Open a record to check other pressings and compilations.';
-    for (const {row,offers} of matches) {
-      const node=element('article',null,'wanted-row');
-      node.append(element('strong',row.title||'Release #'+row.id),element('span',[row.artist,row.year,row.catno].filter(Boolean).join(' · ')));
-      for (const track of row.tracks) node.append(element('p','♥ '+track.line,'liked-line'));
-      if (shopping) {
-        for(const offer of offers) node.append(offerCard(offer));
-        if (!offers.length && (selection || inspectedId!==null) && !loading && !failed) node.append(element('p','No verified listing in the snapshot. Try a shop search.','small'));
-        if (row.tracks.length>1) {
-          for (const track of row.tracks) node.append(element('small','Search for '+track.title),searchLinks(row,track));
-        } else node.append(searchLinks(row,row.tracks[0]));
-      } else {
-        const inspect=button('Check vinyl & tracks',async()=>{
-          inspect.disabled=true;inspect.textContent='Checking tracks…';
-          try {
-            await checkTracks(row,model);
-            if (!inspect.isConnected || getModel()!==model || !sheet.open) return;
-            switchTo('vinyl');
-            inspectedId=row.id;paint();
-          } catch { inspect.disabled=false;inspect.textContent='Retry track lookup'; }
-        });
-        node.append(inspect,searchLinks(row));
-      }
-      results.append(node);
-    }
+    if(shopping){
+      const found=matches.filter(m=>m.offers.some(o=>verified(m.row,o) && (o.percent!=null || o.likedCount))).length;
+      const leads=matches.filter(m=>m.offers.length).length-found;
+      intro.textContent=lookup.loading?'Checking shops…':lookup.failed?'Shop lookup failed. Direct searches are available.':
+        lookup.date?count(found)+' found'+(leads?' · '+leads+' to check':'')+' · Checked '+date(lookup.date,false):'Like a track to start looking for vinyl.';
+      matches.sort((a,b)=>Number(!!b.offers[0]?.likedCount)-Number(!!a.offers[0]?.likedCount));
+    }else intro.textContent=count(matches.length)+' · Discogs wantlist';
+    if(lookup.failed)results.append(button('Retry shop lookup',()=>{lookup.stock();paint();}));
+    if(!matches.length&&!lookup.loading)results.append(el('p',term?'No results for this search.':
+      shopping?'No vinyl matches yet. Search for a record to check other shops.':'Your wantlist is empty.','small'));
+    const frag=document.createDocumentFragment();
+    for(const [i,{row,offers}] of matches.entries())frag.append(makeRow(row,page,i,offers));
+    results.append(frag);
+    if(id&&cls)results.querySelector('[data-record="'+id+'"] .'+cls)?.focus({preventScroll:true});
   }
-  for(const b of sheet.querySelectorAll('[data-library]')) b.onclick=()=>switchTo(b.dataset.library);
+  for(const b of sheet.querySelectorAll('[data-library]'))b.onclick=()=>switchTo(b.dataset.library);
   query.oninput=paint;
-  let previous;
-  return {shopsFor,open:()=>switchTo('session'),refresh(){
-    const model=getModel();
-    if (model!==previous) {previous=model;selection=null;checked.clear();switchTo('session');}
-    if (page==='session' || !sheet.open) return;
-    const sig=[model.health,model.revision,model.records?.size,reviewItems().map(trackKey)].join('/');
-    if (revision!==sig) {revision=sig;paint();}
-  }};
+  return {sessionRows,detailsOpen:()=>detail.open,
+    lookup:s=>lookup.lookup(songRecord(s)),
+    open(){
+      switchTo('session');
+      const items=reviewItems();
+      if(items.length)lookup.stock();
+      // One background read at a time for restored likes. New hearts start immediately.
+      const owner=getModel();
+      (async()=>{
+        for(const s of items) {
+          if(owner!==getModel())break;
+          if(!lookup.details.has(s.releaseId))await lookup.lookup(songRecord(s));
+          if(!sheet.open)break;
+        }
+      })();
+    },
+    refresh(){
+      const model=getModel();
+      if(model!==previous){previous=model;detail.close();results.replaceChildren();switchTo('session');}
+      if(page==='session'||!sheet.open)return;
+      const sig=[model.health,model.revision,model.records?.size,model.pending.size,
+        reviewItems().map(s=>[trackKey(s),isPlaying(s)])].join('/');
+      if(revision!==sig){revision=sig;paint();}
+    }};
 }

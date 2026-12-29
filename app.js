@@ -210,7 +210,17 @@ function connect(token, username) {
     else if ($('#emptyMsg').textContent.startsWith('Discogs is reconnecting.')) $('#emptyMsg').textContent = 'Digging through Discogs…';
   }});
   api = client; accountAPI = client;
-  model = new SessionDiscoveries(username, storage, (...args) => client.req(...args), () => { renderDock(); renderSession(); });
+  const simulated=new Map();
+  async function request(method,path,priority,payload){
+    if (dryRun && method==='GET' && simulated.has(path)) return simulated.get(path);
+    const result=await client.req(method,path,priority,payload);
+    if (dryRun && result?.dryRun) {
+      if(method==='DELETE')simulated.delete(path);
+      else simulated.set(path,{id:Number(path.split('/').at(-1)),...payload});
+    }
+    return result;
+  }
+  model = new SessionDiscoveries(username, storage, request, () => { renderDock(); renderSession(); });
   const account = model; renderDock(); renderSession();
   return loadWants().then(()=>account);
 }
@@ -378,10 +388,12 @@ function setGate(message, loading = false) {
   gate.querySelector('h2').textContent = loading ? 'Digging…' : 'Start your own dig';
   gate.querySelector('button').hidden = loading;
 }
-async function loadRelease(id) {
+async function loadRelease(id,priority=3) {
   if (fixture) return fixtureData.releases.get(id) || null;
+  const currentRelease=explorer?.releases.get(id)?.rel;
+  if(currentRelease) return currentRelease;
   const hit = await cache.get('r:'+id); if (hit?.v) return hit.v;
-  const raw = await Promise.race([api.get('/releases/'+id,3),new Promise((_,reject)=>setTimeout(()=>reject(Error('timeout')),20000))]);
+  const raw = await Promise.race([api.get('/releases/'+id,priority),new Promise((_,reject)=>setTimeout(()=>reject(Error('timeout')),20000))]);
   const rel = slimRelease(raw); cache.put('r:'+id,rel); return rel;
 }
 // Open a share link: that exact track as card 0, no filters applied; the recipient picks their own dig.
@@ -740,6 +752,7 @@ async function shareTrack(song) {
 async function like(song) {
   if (!song || !model) return;
   const target = actionModel(song), result = await target.toggle(song);
+  if (result?.adding) library.lookup(song);
   if (result && target.error) notify(target.error,6000);
   else if (result) notify(target.isGuest ? result.adding ? 'Saved to this session' : 'Removed from this session' : dryRun && !fixture ? 'Dry run: no Discogs change sent.' : result.adding ? 'Liked track · saved to wantlist' : result.removedRecord ? 'Removed from wantlist' : 'Track unliked · record kept');
   if (target.error) notify(target.error,10000);
@@ -819,7 +832,18 @@ slider.onlostpointercapture = slider.onpointercancel = event => {
 window.addEventListener('blur',cancelScrub);
 setInterval(updateSeek,250);
 
-const library = setupLibrary({getModel:()=>model,reviewItems,loadRelease,connect:openSetup});
+const library = setupLibrary({
+  getModel:()=>model,reviewItems,loadRelease:id=>loadRelease(id,0),connect:openSetup,like,actionModel,
+  busy:()=>guestSession.syncing,notice:notify,
+  artwork:value=>https(value) || (fixture && value?.startsWith('tests/') ? value : ''),
+  isPlaying:song=>playing.source!=='feed' && playing.song?.vid===song.vid && ready[current] && players[current].getPlayerState()===1,
+  play:song=>{
+    const list=reviewItems(), i=list.findIndex(s=>trackKey(s)===trackKey(song));
+    if(i<0) replay(song,'library',[song],0);
+    else replay(song,'session',list,i);
+    renderSession();
+  }
+});
 function renderSession() {
   if (!model) return;
   library.refresh();
@@ -840,7 +864,7 @@ function renderSession() {
   const signature = JSON.stringify([items.map(s=>[trackKey(s),actionModel(s).busy(s),actionModel(s).has(s),s.sync]),model.health,model.username,guestSession.syncing,playing.song?.vid,playing.source,ready[current] ? players[current].getPlayerState() : 0]);
   if ($('#sessionRows').dataset.signature === signature) return;
   const focused = $('#sessionRows').contains(document.activeElement) ? document.activeElement : null;
-  const focusKind = focused?.hasAttribute('data-play') ? 'data-play' : focused?.hasAttribute('data-remove') ? 'data-remove' : null;
+  const focusKind = ['data-play','data-remove','data-vinyl'].find(key=>focused?.hasAttribute(key));
   const focusIndex = focusKind ? focused.getAttribute(focusKind) : null;
   $('#sessionRows').dataset.signature = signature;
   if (!items.length) {
@@ -849,15 +873,7 @@ function renderSession() {
     if (focused) $('#sessionRows button').focus({preventScroll:true});
     return;
   }
-  $('#sessionRows').innerHTML = items.map((song,index) => {
-    const target = actionModel(song), shared = target.isGuest ? 0 : items.filter(s=>s.wantedReleaseId===song.wantedReleaseId).length;
-    const status = target.isGuest && !model.isGuest ? guestStatus(song,model.username) === 'failed' ? 'Not saved · retry available' : 'Waiting to save' : '';
-    const isPlaying = playing.source==='session' && playing.song?.vid===song.vid && ready[current] && players[current].getPlayerState()===1;
-    return `<div class="find-row"><button class="find-play ${isPlaying?'playing':''}" data-play="${index}" aria-label="${isPlaying?'Pause':'Replay'} ${esc(song.trackTitle||song.videoTitle)}"><span class="find-art">${https(song.cover) || (fixture && song.cover?.startsWith('tests/')) ? `<img src="${esc(song.cover)}" alt="" loading="lazy">` : ''}<span class="replay-badge">${isPlaying?'Ⅱ':'<img src="assets/icons/play.svg" width="14" height="14" alt="">'}</span></span><span class="find-info"><b>${esc(song.trackTitle||song.videoTitle)}</b><span>${esc(song.artist)}</span><span>${esc(song.releaseTitle)}</span>${status?`<span class="record-note">${status}</span>`:''}${shared>1?`<span class="record-note">${shared} liked tracks on this record</span>`:''}</span></button><button class="like on" data-remove="${index}" aria-label="Unlike ${esc(song.trackTitle||song.videoTitle)}" aria-busy="${target.busy(song)}" ${target.busy(song)||target.health!=='ready'||guestSession.syncing?'disabled':''}><img src="assets/icons/heart-filled.svg" width="24" height="24" alt=""></button><button class="find-vinyl" data-vinyl="${index}">Find vinyl ↗</button></div>`;
-  }).join('');
-  $('#sessionRows').querySelectorAll('[data-vinyl]').forEach(button => { button.onclick = () => library.shopsFor(reviewItems()[Number(button.dataset.vinyl)]); });
-  $('#sessionRows').querySelectorAll('[data-play]').forEach(button => { button.onclick = () => { const list=reviewItems(),index=Number(button.dataset.play); replay(list[index],'session',list,index); renderSession(); }; });
-  $('#sessionRows').querySelectorAll('[data-remove]').forEach(button => { button.onclick = () => like(reviewItems()[Number(button.dataset.remove)]); });
+  library.sessionRows(items);
   if (focusKind) {
     const target = $(`#sessionRows [${focusKind}="${focusIndex}"]:not(:disabled)`) || $(`#sessionRows [data-play="${focusIndex}"]`) || $('#closeSession');
     target.focus({preventScroll:true});
@@ -899,6 +915,7 @@ async function openRelease(song) {
   }; });
 }
 document.addEventListener('keydown', event => {
+  if (library.detailsOpen()) return;
   if (currentModal && event.key === 'Escape') { event.preventDefault(); hide(); return; }
   if (currentModal && event.key === 'Tab') {
     const controls = [...currentModal.querySelectorAll('button:not(:disabled),a[href],input:not(:disabled),select,summary')].filter(el=>el.getClientRects().length);

@@ -38,6 +38,11 @@ async function setup({existing=false,unavailable=false,dry=false}={}) {
         else throw Error('Guest requested an unsupported shared account endpoint');
       }
       else if(url.pathname==='/oauth/identity') {body=user?{username:user}:{};status=user?200:401;}
+      else if(user && request.method()==='GET' && /^\/releases\/[1-9]\d*$/.test(url.pathname)) {
+        // Restored likes can read public tracklists with the current catalogue client.
+        body=releases.get(Number(url.pathname.split('/').at(-1)));
+        if(!body){body={};status=404;}
+      }
       else {
         assert.ok(user,'personal requests require a verified personal token');
         assert.ok(url.pathname.startsWith('/users/'+user+'/'),'token cannot target a different account');
