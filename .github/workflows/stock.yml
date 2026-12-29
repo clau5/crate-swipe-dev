@@ -18,7 +18,8 @@ jobs:
           set -eo pipefail
           node --input-type=module -e 'import {sharedCatalogueToken} from "./config.js"; process.stdout.write(sharedCatalogueToken)' |
             python3 scripts/stock.py --fetch --sellers "$RUNNER_TEMP/catalogue"
-          node --test tests/vinyl.test.js
+          node scripts/route-stock.mjs
+          node --test tests/vinyl.test.js tests/shop-lookup.test.js
       - name: Publish only the validated stock files
         run: |
           set -eu
@@ -31,6 +32,6 @@ jobs:
             parent=(-p FETCH_HEAD)
           fi
           git read-tree --empty
-          git add -f -- stock/index.json stock/offers-*.json.gz
+          git add -f -- stock/v2/*.json
           commit=$(git commit-tree "$(git write-tree)" "${parent[@]}" -m "Update public vinyl inventory")
           git push origin "$commit:$ref"

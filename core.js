@@ -210,7 +210,15 @@ class Explorer{
   qs(year,page){const p=new URLSearchParams({type:'release',format:'Vinyl',per_page:'100',page:String(page)});
     for(const k of ['genre','style','label','country'])if(this.o[k])p.set(k,this.o[k]);if(year)p.set('year',String(year));return '/database/search?'+p.toString();}
   async _cached(key,ttlDays,fetcher,slim){
-    if(this.cache){try{const c=await this.cache.get(key);if(c&&Date.now()-c.t<ttlDays*864e5){this.cacheHits++;return c.v;}}catch(e){}}
+    if(this.cache){
+      let timer;
+      try{
+        const read=this.cache.get(key);
+        // Suspended mobile IndexedDB must not hold up the first network search.
+        const c=this.withSongs?await read:await Promise.race([read,new Promise(r=>{timer=setTimeout(()=>r(null),80);})]);
+        if(c&&Date.now()-c.t<ttlDays*864e5){this.cacheHits++;return c.v;}
+      }catch{}finally{clearTimeout(timer);}
+    }
     const v=await fetcher();const sv=slim?slim(v):v;
     if(this.cache)Promise.resolve().then(()=>this.cache.put(key,sv)).catch(()=>{});
     return sv;
@@ -260,7 +268,17 @@ class Explorer{
         batch.push(hit);
       }
       if(!batch.length)continue;
-      await Promise.all(batch.map(hit=>this._scan(hit)));
+      // Refill an empty slot as soon as a release has no songs. A single slow
+      // request (or a rate-limit retry) must not freeze the other two slots.
+      const scanUntilSong=async hit=>{
+        while(hit && !this.stopped){
+          const before=this.fetched;
+          await this._scan(hit);
+          if(this.withSongs || this.fetched===before || this.fetched+batch.length>this.maxReleases)break;
+          hit=this.hits.length?this.hits.splice(Math.floor(Math.random()*this.hits.length),1)[0]:null;
+        }
+      };
+      await Promise.all(batch.map(scanUntilSong));
     }
     this.done=true;this.onProgress(this);
   }

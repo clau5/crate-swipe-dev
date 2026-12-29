@@ -48,3 +48,12 @@ test('3.1.9: a fresh page 1 feeds the first release directly; warm-up scans up t
   assert.equal(calls.filter(c=>c.startsWith('/database')).length,1,'no second search before the first releases');
   assert.equal(peak,3);
 });
+
+test('a suspended cache cannot block the first playable result',async()=>{
+  let found=false;
+  const rel={id:7,artists:[{name:'Example'}],tracklist:[{position:'A1',title:'Night drive'}],videos:[{title:'Example - Night drive',uri:'https://youtu.be/aaaaaaaaaaa',duration:240}]};
+  const get=async path=>path.startsWith('/database')?{pagination:{pages:1,items:1},results:[{id:7,type:'release'}]}:rel;
+  const ex=new Explorer({get},{maxReleases:1,cache:{get:()=>new Promise(()=>{}),put:async()=>{}},onSongs:()=>{found=true;}});
+  await Promise.race([ex.run(),new Promise(resolve=>setTimeout(resolve,700))]);
+  assert.equal(found,true);
+});

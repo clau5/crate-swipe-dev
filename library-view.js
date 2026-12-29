@@ -51,6 +51,17 @@ export function setupLibrary({getModel,reviewItems,loadRelease,connect,play,like
   document.body.append(detail);
   let page='session',previous,revision='',scan,selected=null,frame;
   const lookup=createLookup(loadRelease,schedule);
+  // Don't fetch offscreen wantlist results. Find vinyl is the explicit
+  // cross-library search and still checks all wanted release IDs.
+  const lazyRows=new WeakMap();
+  const visible=new IntersectionObserver(entries=>{
+    for(const entry of entries){
+      if(!entry.isIntersecting || !entry.target.isConnected || !sheet.open)continue;
+      visible.unobserve(entry.target);
+      const row=lazyRows.get(entry.target);
+      if(row)lookup.prepare(row);
+    }
+  },{root:sheet,rootMargin:'500px 0px'});
   function schedule() {
     if(!sheet.open || frame)return;
     frame=requestAnimationFrame(()=>{
@@ -69,13 +80,13 @@ export function setupLibrary({getModel,reviewItems,loadRelease,connect,play,like
   function badge(b,row,offers=lookup.offers(row)) {
     const o=offers[0];
     b.className='find-vinyl result';b.replaceChildren();
-    if(lookup.loading || (lookup.reading.has(row.id) && !o?.exact)){
+    if(!o && (lookup.checking(row) || (lookup.reading.has(row.id) && !lookup.error(row)))){
       b.classList.add('pending');b.append(el('span',null,'checking'),'Checking shops…');
     } else if(o){
       const label=score(row,o);
       b.append(el('span',label,'score'+(label.endsWith('%')?'':' uncertain')),
         el('span',o.shop,'seller'),el('span',money(o),'price'),el('span','↗','arrow'));
-    } else b.textContent=lookup.failed?'Retry shop search':'Search vinyl ↗';
+    } else b.textContent=lookup.error(row)?'Retry shop search':'Search vinyl ↗';
     b.setAttribute('aria-label',o?[row.title,score(row,o),o.shop,money(o),'Show details'].join(' · '):b.textContent);
     b.onclick=()=>openDetail(row);
   }
@@ -167,10 +178,10 @@ export function setupLibrary({getModel,reviewItems,loadRelease,connect,play,like
   }
   function openDetail(row) {
     selected={row,url:null};
+    lookup.lookup(row);
     renderDetail();
     if(!detail.open)detail.showModal();
     detail.scrollTop=0;
-    lookup.lookup(row);
   }
   function renderDetail(){
     const {row,url}=selected, offers=lookup.offers(row);
@@ -190,9 +201,10 @@ export function setupLibrary({getModel,reviewItems,loadRelease,connect,play,like
         o.likedCount?'Liked track found · Full overlap unknown':'Track version unconfirmed';
       top.append(el('span',label,'score'+(label.endsWith('%')?'':' uncertain')),el('span',text));detail.append(top);
     }else{
-      detail.append(el('p',lookup.loading||lookup.reading.has(row.id)?'Checking shops…':
-        lookup.failed?'Shop lookup failed. Use a direct search or retry.':'No verified listing yet. Try a direct search.','when'));
+      detail.append(el('p',lookup.checking(row)?'Checking shops…':
+        lookup.error(row)?'Shop listings unavailable. Try again or search directly.':'No verified listing yet. Try a direct search.','when'));
     }
+    if(lookup.error(row))detail.append(button('Retry shop lookup',()=>lookup.lookup(row)));
     const songs=matchingSongs(row);
     for(const [i,t] of (tracks.length?tracks:row.likes).entries()) {
       const heart=row.likes.find(l=>l.title===t.title && (!l.position || l.position===t.position));
@@ -210,7 +222,7 @@ export function setupLibrary({getModel,reviewItems,loadRelease,connect,play,like
         o.status==='listed'?'Barcelona seller · Ask about pickup':
         /^\d{4}-\d{2}-\d{2}$/.test(o.status)?'Ships from '+date(o.status)+' · Check pickup with the shop':'Order online · Check availability';
       detail.append(el('p',availability,'when'),link('Open '+o.shop+'  ·  '+money(o),o.url,'open-shop'),
-        el('p','Listing checked '+date(lookup.date),'sub'));
+        el('p','Listing checked '+date(lookup.checked(row)),'sub'));
       if(offers.length>1){
         detail.append(el('p','MORE LISTINGS','eyebrow other'));
         for(const other of offers.filter(item=>item!==o)) {
@@ -258,9 +270,9 @@ export function setupLibrary({getModel,reviewItems,loadRelease,connect,play,like
     const model=getModel(),job={};
     scan=job;scanProgress(model);
     let n=0,failures=0;
-    for(const row of model.records.values()){
+    for(const row of records(model,reviewItems(),false)){
       if(!row || lookup.details.has(row.id))continue;
-      try{await lookup.read(row.id);}catch{failures++;}
+      try{await lookup.read(row.id);await lookup.prepare(row);}catch{failures++;}
       if(scan!==job || !sheet.open || getModel()!==model)return;
       scanProgress(model);
       if(failures>=3)break;
@@ -270,7 +282,7 @@ export function setupLibrary({getModel,reviewItems,loadRelease,connect,play,like
     if(failures)scanInfo.textContent+=' · Retry to finish';
   };
   function switchTo(next) {
-    stopScan();page=next;revision='';query.value='';sheet.scrollTop=0;
+    visible.disconnect();stopScan();page=next;revision='';query.value='';sheet.scrollTop=0;
     for(const b of sheet.querySelectorAll('[data-library]'))b.setAttribute('aria-pressed',String(b.dataset.library===page));
     $('#sessionBody').hidden=page!=='session';$('#libraryBody').hidden=page==='session';
     $('#sessionTitle').textContent=page==='session'?'This session':page==='wants'?'Wantlist':'Find vinyl';
@@ -284,7 +296,7 @@ export function setupLibrary({getModel,reviewItems,loadRelease,connect,play,like
     const model=getModel(),shopping=page==='vinyl',term=query.value.trim().toLowerCase();
     const focused=results.contains(document.activeElement)?document.activeElement:null;
     const id=focused?.closest('[data-record]')?.dataset.record,cls=focused?.classList[0];
-    results.replaceChildren();
+    visible.disconnect();results.replaceChildren();
     query.hidden=model.isGuest&&!shopping;
     $('#scanControls').hidden=!shopping || !lookup.date || model.isGuest || model.health!=='ready' || !model.records.size;
     if(!$('#scanControls').hidden)scanProgress(model);else scanInfo.hidden=true;
@@ -297,26 +309,37 @@ export function setupLibrary({getModel,reviewItems,loadRelease,connect,play,like
     }
     const rows=records(model,reviewItems(),shopping);
     const matches=[];
+    let checking=false,errors=false;
     for(const row of rows){
+      if(shopping || matches.length<10)lookup.prepare(row);
+      checking ||= lookup.checking(row);
+      errors ||= lookup.error(row);
       const offers=lookup.offers(row);
       const tracks=lookup.details.get(row.id)?.tracks||[];
       if(term && ![row.id,row.artist,row.title,row.catno,...row.likes.map(t=>t.line),
         ...tracks.map(t=>t.artist+' '+t.title),...offers.map(o=>o.shop+' '+o.title+' '+o.artist)].join(' ').toLowerCase().includes(term))continue;
-      if(shopping && !term && !offers.length && !lookup.failed)continue;
+      if(shopping && !term && !offers.length && !lookup.error(row))continue;
       matches.push({row,offers});
     }
     if(shopping){
       const found=matches.filter(m=>m.offers.some(o=>verified(m.row,o) && (o.percent!=null || o.likedCount))).length;
       const leads=matches.filter(m=>m.offers.length).length-found;
-      intro.textContent=lookup.loading?'Checking shops…':lookup.failed?'Shop lookup failed. Direct searches are available.':
+      intro.textContent=checking?'Checking shops…':errors?'Some listings are unavailable. Try again or search directly.':
         lookup.date?count(found)+' found'+(leads?' · '+leads+' to check':'')+' · Checked '+date(lookup.date,false):'Like a track to start looking for vinyl.';
       matches.sort((a,b)=>Number(!!b.offers[0]?.likedCount)-Number(!!a.offers[0]?.likedCount));
     }else intro.textContent=count(matches.length)+' · Discogs wantlist';
-    if(lookup.failed)results.append(button('Retry shop lookup',()=>{lookup.stock();paint();}));
-    if(!matches.length&&!lookup.loading)results.append(el('p',term?'No results for this search.':
+    if(errors)results.append(button('Retry shop lookup',()=>{for(const r of rows)if(lookup.error(r))lookup.prepare(r,true);paint();}));
+    if(!matches.length&&!checking&&!errors)results.append(el('p',term?'No results for this search.':
       shopping?'No vinyl matches yet. Search for a record to check other shops.':'Your wantlist is empty.','small'));
     const frag=document.createDocumentFragment();
-    for(const [i,{row,offers}] of matches.entries())frag.append(makeRow(row,page,i,offers));
+    for(const [i,{row,offers}] of matches.entries()){
+      const node=makeRow(row,page,i,offers);
+      if(!shopping && i>=10 && !lookup.ready(row)){
+        lazyRows.set(node,row);
+        visible.observe(node);
+      }
+      frag.append(node);
+    }
     results.append(frag);
     if(id&&cls)results.querySelector('[data-record="'+id+'"] .'+cls)?.focus({preventScroll:true});
   }
@@ -327,13 +350,14 @@ export function setupLibrary({getModel,reviewItems,loadRelease,connect,play,like
     open(){
       switchTo('session');
       const items=reviewItems();
-      if(items.length)lookup.stock();
+      for(const s of items.slice(0,10))lookup.prepare(songRecord(s),true);
       // One background read at a time for restored likes. New hearts start immediately.
       const owner=getModel();
       (async()=>{
         for(const s of items) {
           if(owner!==getModel())break;
           if(!lookup.details.has(s.releaseId))await lookup.lookup(songRecord(s));
+          else await lookup.prepare(songRecord(s),true);
           if(!sheet.open)break;
         }
       })();

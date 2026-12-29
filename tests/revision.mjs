@@ -1,28 +1,39 @@
 import assert from 'node:assert/strict';
 import {chromium,webkit} from 'playwright';
-import {gzipSync} from 'node:zlib';
+import {partition} from '../scripts/route-stock.mjs';
+import {createServer} from 'node:http';
 import {songs} from './fixture.js';
 
-const base = (process.env.BASE_URL || 'http://127.0.0.1:4173').replace(/\/$/,'')+'/';
-if(!['localhost','127.0.0.1'].includes(new URL(base).hostname)) throw Error('Local tests only');
+const origin = (process.env.BASE_URL || 'http://127.0.0.1:4173').replace(/\/$/,'')+'/';
+if(!['localhost','127.0.0.1'].includes(new URL(origin).hostname)) throw Error('Local tests only');
 const browser=await (process.env.BROWSER==='webkit'?webkit:chromium).launch({executablePath:process.env.CHROME_PATH || undefined});
 const p=await browser.newPage({viewport:{width:390,height:844},hasTouch:true,isMobile:true,reducedMotion:'reduce'});
 const errors=[],inventory=[];
+const parts=partition([['Dancing Vinyl',12,0,'Geoff White','The Summer EP','TT08',16.9,'shop',['Second thoughts']]],'2026-12-29');
+// Verify the cookie on the wire. WebKit omits it from Playwright's intercepted
+// request headers even when it sends it to the server.
+const server=createServer(async(req,res)=>{
+  const path=new URL(req.url,origin).pathname;
+  if(path.startsWith('/stock/')){
+    inventory.push(req.url);
+    if(!req.headers.cookie?.includes('private_preview=required'))return res.writeHead(403).end('Sign in required');
+    const name=path.split('/').at(-1);
+    if(!Object.hasOwn(parts,name))return res.writeHead(404).end();
+    return res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify(parts[name]));
+  }
+  if(path==='/config.js')return res.writeHead(200,{'Content-Type':'text/javascript'}).end('export const sharedCatalogueToken="test";');
+  const response=await fetch(origin+path.slice(1));
+  res.writeHead(response.status,{'Content-Type':response.headers.get('content-type')||'text/plain'}).end(Buffer.from(await response.arrayBuffer()));
+});
+await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+const base='http://127.0.0.1:'+server.address().port+'/';
+await p.context().addCookies([{name:'private_preview',value:'required',url:base,httpOnly:true}]);
 p.setDefaultTimeout(10000);
 p.on('pageerror',e=>errors.push(e.message));
 let resume;
 const stalled=new Promise(resolve=>{resume=resolve;});
 await p.route('**/*',async r=>{
   const url=r.request().url();
-  if (url.endsWith('/config.js')) return r.fulfill({contentType:'text/javascript',body:'export const sharedCatalogueToken="test";'});
-  if(url.startsWith(base+'stock/')) {
-    inventory.push(url);
-    if(url.endsWith('/index.json'))return r.fulfill({json:{date:'2026-12-29',count:1,files:['offers-0.json.gz']}});
-    assert.equal(new URL(url).pathname,'/stock/offers-0.json.gz');
-    return r.fulfill({body:gzipSync(JSON.stringify([
-      ['Dancing Vinyl',12,0,'Geoff White','The Summer EP','TT08',16.9,'shop',['Second thoughts']]
-    ]))});
-  }
   if(url.startsWith(base)) return r.continue();
   await stalled;
   await r.abort().catch(()=>{});
@@ -36,8 +47,10 @@ try {
   await p.locator('#releaseLike').tap();
   await p.waitForFunction(()=>window.crateFixture.model.session.items.length===1);
   assert.match(await p.evaluate(()=>window.crateFixture.api.calls.find(c=>c.method==='PUT').payload.notes),/B1 .*Second thoughts/i);
-  await p.waitForFunction(()=>performance.getEntriesByType('resource').some(e=>e.name.includes('/stock/offers-0')));
-  assert.equal(inventory.length,2);
+  await p.waitForFunction(()=>performance.getEntriesByType('resource').some(e=>e.name.includes('/stock/v2/page-0.json')));
+  const firstLookups=inventory.length;
+  assert.equal(inventory.filter(x=>x.includes('/page-')).length,1);
+  assert.equal(inventory.length,new Set(inventory).size);
   await p.locator('#closeRelease').tap();
   console.log('PASS release heart follows the selected track');
   await p.evaluate(()=>document.querySelector('#pA').classList.add('unlock'));
@@ -86,7 +99,7 @@ try {
     await row.locator('.record-copy').tap();
     await detail.locator('.close').tap();
   }
-  assert.equal(inventory.length,2);
+  assert.equal(inventory.length,firstLookups);
   console.log('PASS Session, Wantlist and Find vinyl use the same record layout, price and match without repeating the request');
   await p.evaluate(async()=>{
     const {model}=window.crateFixture;
@@ -105,6 +118,7 @@ try {
   await p.waitForFunction(()=>window.crateFixture.model.session.items.length===0);
   assert.equal(await row.count(),0);
   console.log('PASS older wants can be scanned, searched, played and unliked even when another record is unavailable');
+  const beforeCold=inventory.length;
   await p.evaluate(s=>{
     localStorage.clear();
     localStorage.setItem('dx_opts','{}');
@@ -114,5 +128,12 @@ try {
   await p.locator('.card').first().waitFor({timeout:3000});
   assert.equal(await p.locator('#track').innerText(),songs[0].trackTitle);
   assert.deepEqual(errors,[]);
+  assert.equal(inventory.length,beforeCold);
   console.log('PASS week-old queue renders with every external request still stalled');
-} finally { await p.close();resume();await browser.close(); }
+  const before=inventory.length;
+  await p.reload({waitUntil:'domcontentloaded'});
+  await p.locator('.card').first().waitFor({timeout:3000});
+  assert.equal(await p.locator('#track').innerText(),songs[0].trackTitle);
+  assert.equal(inventory.length,before);
+  console.log('PASS exhausted queue resumes immediately with zero catalogue requests');
+} finally { await p.close();resume();await browser.close();server.close();server.closeAllConnections(); }

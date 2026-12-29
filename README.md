@@ -43,19 +43,22 @@ For a deterministic, credential-free local demo, open [the local demo](http://12
 
 ## Startup and inventory
 
-Crate saves up to eight unplayed tracks as the queue fills. Reopening with the same filters can restore those cards for up to 90 days. Playback still needs YouTube. When there is no queue, discovery tries cached results first and limits the initial wait for video metadata to 350 ms.
+Crate saves up to eight unplayed tracks as the queue fills. Reopening with the same filters can restore those cards for up to 90 days. If there are no unplayed cards left, reopening resumes the last available track. Changing filters starts a fresh dig. Playback still needs YouTube. On a fresh search, the first cache read has an 80 ms budget and video metadata can hold the first card for at most 110 ms.
 
 Stock loads after a like or when checking saved records. Matching runs in the browser. The app uses Dancing Vinyl's online catalogue and Discogs listings from NUT Records, Rhythm Control, Bite It, Daily Records, Pentagram and Ultra-Local. Discogs offers start with release IDs and metadata. To compare alternate editions, a lookup can fetch up to three candidate Discogs tracklists. A compilation needs track credits or another link to the original release to be discoverable.
 
-The preview includes a dated snapshot in `stock/`. The client checks for a newer complete snapshot on the public `stock-snapshots` branch at most hourly after a successful load and falls back to the bundled copy if needed. No personal token, notes or search terms go to the publisher. The listing date shows when the data was collected.
+Playback startup makes zero shop requests. A like checks a small directory in `stock/v2/` and requests only the pages that can contain a match. The browser shares those requests across tabs. All candidate listings are validated by the matcher. The wantlist defers checks for rows below the fold. Opening **Find vinyl** searches the complete list of wanted records. An unavailable page can be retried without losing unrelated results.
 
-The daily workflow in `.github/workflows/stock.yml` takes effect on the default branch. It uses the existing public catalogue account to read seller inventories. After validating all seven sources it publishes only the compressed stock files and manifest to a separate branch. A failed refresh leaves the previous publication in place.
+The local preview files use same-origin credentials so private previews can authenticate. On later dates a background check looks for newer public metadata on `stock-snapshots` without cookies. It runs at most hourly per open tab and reverts to the packaged copy if needed. No personal token, notes or search terms go to the publisher. The listing date shows when the data was collected.
+
+The daily workflow in `.github/workflows/stock.yml` takes effect on the default branch. It uses the existing public catalogue account to read seller inventories. After validating all seven sources it publishes only the generated JSON pages and directory to a separate branch. A failed refresh leaves the previous publication in place.
 
 For a manual rebuild use a fresh temporary directory. Keep raw exports, account credentials and personal lists outside the repository.
 
 ```sh
 node --input-type=module -e 'import {sharedCatalogueToken} from "./config.js"; process.stdout.write(sharedCatalogueToken)' |
   python3 scripts/stock.py --fetch --sellers "$(mktemp -d)"
+node scripts/route-stock.mjs
 python3 -B -m unittest discover -s tests -p stock_test.py
 node --test tests/vinyl.test.js
 ```
@@ -113,7 +116,7 @@ The browser suite blocks external requests, uses fake wantlist writes and saves 
 
 This is a static site again, including guest mode. Push the source files to the existing repository and serve its root from the chosen Pages branch. No backend, hosting account, environment secrets or build output are required. Keep `.nojekyll`.
 
-Include the JavaScript/CSS files, `index.html`, `stock/` and `assets/`. Relative paths work under `/crate-swipe/`. See [guest deployment notes](docs/guest-deployment.md).
+Use `npm exec --package=esbuild@0.28.2 -- node scripts/build-static.mjs` to create the optimized `dist/` directory. Serve that folder as a static site. The app bundle loads the vinyl matcher on demand. The original source also works directly with `stock/v2/` and `assets/`. The gzip exports in `stock/` are build inputs and can stay off the web server. Relative paths work under `/crate-swipe/`. See [guest deployment notes](docs/guest-deployment.md).
 
 The throwaway token in `config.js` is intentionally public with the owner's approval. Anyone can extract and use it; it is not a restricted or private credential. Personal tokens entered by visitors remain browser-local and are never copied into this file. Do not upload `.env` files, `node_modules`, `.browsers` or test output.
 

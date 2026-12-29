@@ -112,40 +112,137 @@ export function compareOffers(a,b) {
     a.rank-b.rank || a.price-b.price;
 }
 
-// The scheduled publisher writes public data only. Local tests never call it.
-const feed='https://raw.githubusercontent.com/clau5/crate-swipe-dev/stock-snapshots/stock/';
-export async function loadIndex() {
-  const local=await manifest('./stock/');
-  if(!['localhost','127.0.0.1','[::1]'].includes(location.hostname)) {
-    try {
-      const current=await manifest(feed,2200);
-      if (current.date>local.date) return await readIndex(feed,current);
-    } catch { /* The bundled snapshot is always available as a fallback. */ }
-  }
-  return readIndex('./stock/',local);
+// A route contains only fingerprints and page numbers. Collisions can cause
+// an extra fetch, but all matches are verified against the actual offer below.
+export const PAGES=64, ROUTES=16;
+export function fingerprint(value) {
+  let hash=2166136261;
+  for(let i=0;i<value.length;i++)hash=Math.imul(hash^value.charCodeAt(i),16777619);
+  return (hash>>>0)>>>6;
 }
-async function manifest(path,timeout=10000) {
-  const response = await fetch(path+'index.json',{signal:AbortSignal.timeout(timeout),referrerPolicy:'no-referrer',credentials:'omit',cache:'no-cache'});
-  if (!response.ok) throw Error('Shop index unavailable');
-  const data=await response.json();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(data.date) || !Array.isArray(data.files) || !data.files.length || data.files.length>64) throw Error('Invalid inventory');
+export function lookupKeys(record,tracks=[]) {
+  const keys=new Set();
+  if(record.id)keys.add('id:'+record.id);
+  const sku=key(record.catno),a=artistKey(record.artist),title=key(record.title);
+  if(sku.length>=4 && sku!=='none')keys.add('cat:'+sku);
+  if(named(a) && meaningful(title))keys.add('title:'+a+'/'+title);
+  for(const t of tracks) {
+    const artist=artistKey(t.artist);
+    if(!t.uncertain && named(artist))keys.add('tracks:'+artist);
+  }
+  return keys;
+}
+export function listingKeys(row){
+  const [,,id,artist,title,catno,,,tracks]=row;
+  const keys=lookupKeys({id,artist,title,catno},tracks.length?[{artist}]:[]);
+  for(const raw of tracks){
+    // A track-level credit can identify a compilation even if the sleeve says Various.
+    const parts=raw.split(/\s+[-–—:/|]\s+|:\s+/);
+    if(parts.length>1){
+      for(let i=1;i<parts.length;i++){
+        const prefix=artistKey(parts.slice(0,i).join(' '));
+        if(named(prefix))keys.add('tracks:'+prefix);
+      }
+    }else if(!named(artistKey(artist))){
+      const tokens=words(raw).split(' ');
+      for(let i=1;i<tokens.length && i<=5;i++){
+        const prefix=tokens.slice(0,i).join('');
+        if(named(prefix))keys.add('tracks:'+prefix);
+      }
+    }
+  }
+  return keys;
+}
+
+const local='./stock/v2/';
+const feed='https://raw.githubusercontent.com/clau5/crate-swipe-dev/stock-snapshots/stock/v2/';
+async function json(path,file,version=''){
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),path===local?8000:3500);
+  try{
+    // Private previews require their own sign-in cookie. Never forward it to a public feed.
+    const response=await fetch(path+file+(version?'?v='+version:''),{
+      credentials:path===local?'same-origin':'omit',referrerPolicy:'no-referrer',
+      signal:controller.signal,cache:version?'force-cache':'no-cache'
+    });
+    if(!response.ok)throw Error('Inventory HTTP '+response.status);
+    return await response.json();
+  }finally{clearTimeout(timer);}
+}
+async function manifest(path){
+  const data=await json(path,'lookup.json');
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(data.date)||!/^\w{8,20}$/.test(data.version)
+    ||data.pages?.length!==PAGES||data.routes?.length!==ROUTES||!(data.count>0))throw Error('Invalid inventory');
   return data;
 }
-async function readIndex(path,{date,files,count}) {
-  let loaded=0;
-  const index = createIndex();
-  for (const file of files) {
-    if (!/^offers-\d+\.json\.gz$/.test(file)) throw Error('Invalid shop file');
-    const page = await fetch(path+file+'?v='+date,{signal:AbortSignal.timeout(15000),referrerPolicy:'no-referrer',credentials:'omit'});
-    if (!page.ok) throw Error('Stock unavailable');
-    const blob = await page.blob();
-    const [byte] = new Uint8Array(await blob.slice(0,1).arrayBuffer());
-    const body = byte===31 ? blob.stream().pipeThrough(new DecompressionStream('gzip')) : blob;
-    const rows=await new Response(body).json();
-    loaded+=rows.length;
-    index.ingest(rows);
-    await new Promise(resolve=>setTimeout(resolve,0));
+function makeStore(path,meta){
+  const pages=new Map(),routes=new Map(),queue=[];
+  let active=0;
+  function pump(){
+    while(active<4 && queue.length){
+      const {load,resolve,reject}=queue.shift();active++;
+      load().then(resolve,reject).finally(()=>{active--;pump();});
+    }
   }
-  if (count && loaded!==count) throw Error('Incomplete inventory');
-  return {date,find:index.find,scoreOffer,compareOffers};
+  function part(cache,id,kind){
+    if(cache.has(id))return cache.get(id);
+    const load=async()=>{
+      const data=await json(path,kind+'-'+id+'.json',meta.version);
+      if(kind==='route'){
+        const packed=atob(data);
+        if(packed.length!==meta.routes[id]*4)throw Error('Invalid route');
+        const view=new DataView(Uint8Array.from(packed,c=>c.charCodeAt(0)).buffer);
+        return Uint32Array.from({length:meta.routes[id]},(_,i)=>view.getUint32(i*4));
+      }
+      if(!Array.isArray(data)||data.length!==meta.pages[id])throw Error('Incomplete inventory page');
+      const index=createIndex();
+      index.ingest(data);
+      return index;
+    };
+    const pending=new Promise((resolve,reject)=>{queue.push({load,resolve,reject});pump();});
+    cache.set(id,pending);
+    pending.catch(()=>cache.delete(id));
+    return pending;
+  }
+  async function search(record,tracks,{likes=[],complete=false}={}){
+    const hits=new Set();
+    const keys=lookupKeys(record,[...likes,...tracks]);
+    await Promise.all([...keys].map(async name=>{
+      const hash=fingerprint(name),first=hash*PAGES;
+      const route=await part(routes,hash%ROUTES,'route');
+      let lo=0,hi=route.length;
+      while(lo<hi){const mid=(lo+hi)>>>1;if(route[mid]<first)lo=mid+1;else hi=mid;}
+      while(lo<route.length && route[lo]<first+PAGES)hits.add(route[lo++]-first);
+    }));
+    const found=await Promise.all([...hits].map(async id=>{
+      const idx=await part(pages,id,'page');
+      return idx.find(record,tracks,{likes,complete});
+    }));
+    return found.flat().sort(compareOffers);
+  }
+  return {date:meta.date,search};
+}
+export async function loadIndex(){
+  // Always start with this deployment. A missing or slow publisher cannot hold up a like.
+  const bundled=makeStore(local,await manifest(local));
+  let current=bundled;
+  const refresh=async()=>{
+    if(['localhost','127.0.0.1','[::1]'].includes(location.hostname)
+      ||bundled.date>=new Date().toISOString().slice(0,10))return false;
+    try{
+      const meta=await manifest(feed);
+      if(meta.date>current.date){current=makeStore(feed,meta);return true;}
+    }catch{ /* Keep the co-located inventory. */ }
+    return false;
+  };
+  return {get date(){return current.date;},refresh,scoreOffer,compareOffers,
+    async search(...args){
+      const snapshot=current;
+      try{return {offers:await snapshot.search(...args),date:snapshot.date};}
+      catch(error){
+        if(snapshot===bundled)throw error;
+        current=bundled;
+        return {offers:await bundled.search(...args),date:bundled.date};
+      }
+    }};
 }

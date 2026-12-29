@@ -29,12 +29,17 @@ async function setup({existing=false,unavailable=false,dry=false}={}) {
     else if(url.hostname==='images.example.test')return route.fulfill({contentType:'image/png',body:await readFile(new URL('./reference-cover.png',import.meta.url))});
     else if(url.hostname==='api.discogs.com') {
       const token=request.headers().authorization?.replace('Discogs token=',''),user=token==='token-alice'?'alice':token==='token-bob'?'bob':null;
-      if(token==='test-shared-token') {
-        if(dry)assert.equal(request.method(),'GET');
-        if(url.pathname==='/database/search') {
-          if(unavailable)return route.fulfill({status:403,contentType:'application/json',body:'{}'});
-          body={pagination:{pages:1,items:2},results:songs.slice(0,2).map(s=>({id:s.releaseId,master_id:s.masterId,type:'release',title:s.artist+' - '+s.releaseTitle,cover_image:'https://images.example.test/cover.png'}))};
-        } else if(url.pathname.startsWith('/releases/'))body=releases.get(Number(url.pathname.split('/').at(-1)));
+      if(dry)assert.equal(request.method(),'GET');
+      if(url.pathname==='/database/search') {
+        // A slow cache can cause a fresh public search after account restore.
+        assert.ok(user || token==='test-shared-token');
+        assert.equal(request.method(),'GET');
+        assert.equal(url.searchParams.get('format'),'Vinyl');
+        if(unavailable)return route.fulfill({status:403,contentType:'application/json',body:'{}'});
+        body={pagination:{pages:1,items:2},results:songs.slice(0,2).map(s=>({id:s.releaseId,master_id:s.masterId,type:'release',title:s.artist+' - '+s.releaseTitle,cover_image:'https://images.example.test/cover.png'}))};
+      }
+      else if(token==='test-shared-token') {
+        if(url.pathname.startsWith('/releases/'))body=releases.get(Number(url.pathname.split('/').at(-1)));
         else if(url.pathname==='/oauth/identity')body={username:'throwaway'};
         else if(/^\/users\/throwaway\/wants\/\d+$/.test(url.pathname)) {assert.equal(request.method(),'PUT');shared.add(Number(url.pathname.split('/').at(-1)));body={};}
         else throw Error('Guest requested an unsupported shared account endpoint');
@@ -47,7 +52,7 @@ async function setup({existing=false,unavailable=false,dry=false}={}) {
       }
       else {
         assert.ok(user,'personal requests require a verified personal token');
-        assert.ok(url.pathname.startsWith('/users/'+user+'/'),'token cannot target a different account');
+        assert.ok(url.pathname.startsWith('/users/'+user+'/'),'token cannot target a different account '+request.method()+' '+url.pathname);
         const id=Number(url.pathname.split('/').at(-1));
         if(request.method()==='GET') {
           personalReads.push(url.pathname);

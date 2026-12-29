@@ -229,7 +229,7 @@ async function loadWants() {
   await account.refresh(async () => {
     const records = []; let page = 1, pages = 1;
     do {
-      const d = await client.get('/users/' + encodeURIComponent(account.username) + '/wants?per_page=100&page=' + page, 2);
+      const d = await client.get('/users/' + encodeURIComponent(account.username) + '/wants?per_page=100&page=' + page, page===1?2:1);
       if (!Array.isArray(d?.wants) || !Number.isInteger(d.pagination?.pages)) throw Error('Incomplete wantlist');
       pages = d.pagination.pages || 1;
       for (const w of d.wants) records.push(wantRecord(w));
@@ -262,9 +262,9 @@ $('#tokenForm').onsubmit = async event => {
   finally { connecting = false; $('#saveTok').disabled = false; }
 };
 
-function artHTML(song) {
+function artHTML(song, loading='eager') {
   const src = https(song.cover || song.cover2);
-  return `<div class="ph"><b>${esc(song.artist)}</b><span>${esc(song.releaseTitle)}</span></div>${src || (fixture && song.cover?.startsWith('tests/')) ? `<img src="${esc(src || song.cover)}" data-alt="${esc(https(song.cover2))}" alt="${esc(song.releaseTitle)} cover" decoding="async">` : ''}`;
+  return `<div class="ph"><b>${esc(song.artist)}</b><span>${esc(song.releaseTitle)}</span></div>${src || (fixture && song.cover?.startsWith('tests/')) ? `<img src="${esc(src || song.cover)}" data-alt="${esc(https(song.cover2))}" alt="${esc(song.releaseTitle)} cover" loading="${loading}" fetchpriority="${loading==='eager'?'high':'low'}" decoding="async">` : ''}`;
 }
 function wireArt(root) {
   const img = root.querySelector('img'); if (!img) return;
@@ -282,16 +282,23 @@ function saveNext() {
   if (fixture || !model || !cards.length || shareGate) return;
   const songs = [...cards.slice(active+1).filter(c => c !== sharedCard && !c.song.dead).map(c => c.song), ...pool, ...reserve]
     .filter(s => !seen.has(s.vid) && !deadIds.has(s.vid)).slice(0,8);
-  storage.set('dx_next',{sig:digSig(),t:Date.now(),songs});
+  const current=cards[active];
+  // Closing a dig after one track used to save an empty queue. Keep one
+  // fallback for an actual reopen, never for a new filter selection.
+  const resume=current && current!==sharedCard && !current.song.dead ? current.song : null;
+  if(songs.length || resume)storage.set('dx_next',{sig:digSig(),t:Date.now(),songs,resume});
 }
-function restoreNext() {
+function restoreNext(reopening) {
   const saved = storage.get('dx_next',null); carried = new Set();
   if (!saved || saved.sig !== digSig() || !(Date.now()-saved.t < 90*864e5) || !Array.isArray(saved.songs)) return;
-  for (const s of saved.songs.slice(0,8)) if (s && Number.isSafeInteger(s.releaseId) && /^[\w-]{11}$/.test(s.vid) && !seen.has(s.vid) && !deadIds.has(s.vid) && !carried.has(s.vid)) { carried.add(s.vid); addCard({...s}); }
+  const valid=s=>s && Number.isSafeInteger(s.releaseId) && /^[\w-]{11}$/.test(s.vid) && !deadIds.has(s.vid);
+  const ahead=saved.songs.slice(0,8).filter(s=>valid(s) && !seen.has(s.vid));
+  if(!ahead.length && reopening && valid(saved.resume))ahead.push(saved.resume);
+  for (const s of ahead) if(!carried.has(s.vid)) {carried.add(s.vid);addCard({...s});}
 }
 addEventListener('pagehide',saveNext);
 document.addEventListener('visibilitychange',() => { if (document.hidden) saveNext(); });
-async function start() {
+async function start(reopening=false) {
   if (!model) return;
   if (explorer) explorer.stopped = true;
   const generation = ++feedGeneration; recoveringAt = null; discoveryError = false; guestServiceUnavailable = false;
@@ -311,7 +318,7 @@ async function start() {
     $('#empty').hidden = true; $('#feed').scrollTop = gate.offsetTop;
   }
   carried = new Set();
-  if (!keep && !fixture) { restoreNext(); if (cards.length) fill(); }
+  if (!keep && !fixture) { restoreNext(reopening); if (cards.length) fill(); }
   if (fixture) {
     const checks = await Promise.all(fixtureData.songs.map(s => videoAvailability.check(s.vid)));
     if (generation !== feedGeneration) return;
@@ -320,7 +327,7 @@ async function start() {
     if (digLoading && cards.length < 2) setGate('No playable tracks for this dig. Try another filter or reset seen songs.');
     return;
   }
-  const next = new Explorer(discoveryClient, {...opts, years, cache,hitTarget:model.isGuest?30:300, skipVid:{has:id => deadIds.has(id) || carried.has(id) || id === sharedCard?.song.vid || (opts.hideSeen !== false && seen.has(id))},
+  const next = new Explorer(discoveryClient, {...opts, years, cache,firstCheckMs:110,hitTarget:model.isGuest?30:300, skipVid:{has:id => deadIds.has(id) || carried.has(id) || id === sharedCard?.song.vid || (opts.hideSeen !== false && seen.has(id))},
     checkVideo:id => videoAvailability.check(id),
     shouldPause:() => Math.max(0,cards.length-active-1) + poolVariety(pool,cards.slice(-gap).map(c=>c.song),gap) >= buffer,
     onSongs:(songs, x) => { if (explorer !== x) return; guestServiceUnavailable = false; const choice = primaryPick(songs); pool.push(choice.pick); reserve.push(...choice.rest); fill(); saveNext(); },
@@ -422,7 +429,7 @@ function shareMissing() {
 }
 function addCard(song) {
   const el = document.createElement('section'); el.className = 'card'; el.setAttribute('aria-label',song.trackTitle || song.videoTitle);
-  el.innerHTML = `<div class="composition"><button class="release-meta" aria-label="Explore ${esc(song.releaseTitle)}"><b>${esc(song.releaseTitle)}</b><span>${esc([song.label,song.year,song.country].filter(Boolean).join(' · '))}</span></button><div class="cover-stage"><div class="art">${artHTML(song)}</div></div></div>`;
+  el.innerHTML = `<div class="composition"><button class="release-meta" aria-label="Explore ${esc(song.releaseTitle)}"><b>${esc(song.releaseTitle)}</b><span>${esc([song.label,song.year,song.country].filter(Boolean).join(' · '))}</span></button><div class="cover-stage"><div class="art">${artHTML(song,cards.length?'lazy':'eager')}</div></div></div>`;
   wireArt(el.querySelector('.art'));
   el.querySelector('.release-meta').onclick = event => { event.stopPropagation(); openRelease(song); };
   let lastTap = 0, tapTimer;
@@ -953,8 +960,8 @@ async function boot() {
   const username = storage.get('dx_user','');
   if (token && username) connect(token,username);
   if (share) startShared();
-  else if (token && username) { if (opts.style || opts.genre || opts.label) start(); else { showHome(); openPick(); } }
-  else if (storage.get('dx_opts', null)) start(); else { showHome(); openPick(); }
+  else if (token && username) { if (opts.style || opts.genre || opts.label) start(true); else { showHome(); openPick(); } }
+  else if (storage.get('dx_opts', null)) start(true); else { showHome(); openPick(); }
   if (dryRun) notify('Dry run: wantlist changes are simulated.',10000);
 }
 boot().catch(() => { notify('Couldn’t start Crate. Reload to try again.',10000); window.crateBooted = false; window.crateBootFailed?.(); });
