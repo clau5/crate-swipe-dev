@@ -304,7 +304,8 @@ button,a {
   background:rgba(255,255,255,.35)
 }
 #seekFill {
-  height:4px;
+  position:relative;
+  height:100%;
   background:#fff;
   border-radius:100px;
   width:0
@@ -312,7 +313,8 @@ button,a {
 #seek {
   position:absolute;
   left:0;
-  top:-26px;
+  top:50%;
+  transform:translateY(-50%);
   width:100%;
   height:60px;
   z-index:1;
@@ -332,29 +334,33 @@ button,a {
   height:4px;
   background:transparent
 }
+/* The native thumb travels inside the rail by half its diameter. Draw the
+   visible dot on the fill instead, so both share one endpoint at every width. */
 #seek::-webkit-slider-thumb {
   appearance:none;
   -webkit-appearance:none;
   width:14px;
   height:14px;
-  border-radius:50%;
-  background:#fff;
-  margin-top:-5px;
   opacity:0
 }
-#seek::-moz-range-thumb {
-  border:0;
+#seek::-moz-range-thumb {opacity:0}
+#seekDot {
+  position:absolute;
+  right:0;
+  top:50%;
+  transform:translate(50%,-50%);
   width:14px;
   height:14px;
   border-radius:50%;
   background:#fff;
-  opacity:0
+  opacity:0;
+  pointer-events:none
 }
-#seek:hover::-webkit-slider-thumb,#seek:focus-visible::-webkit-slider-thumb,#seek:active::-webkit-slider-thumb {
-  opacity:1
-}
-#seek:hover::-moz-range-thumb,#seek:focus-visible::-moz-range-thumb {
-  opacity:1
+.seek-track:hover #seekDot,.seek-track:focus-within #seekDot {opacity:1}
+.seek-track:has(#seek.scrubbing) #seekDot {
+  opacity:1;
+  width:18px;
+  height:18px
 }
 .times {
   display:flex;
@@ -1009,12 +1015,9 @@ body.overlay .identity {gap:8px}
 body.overlay .titles > * {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 body.overlay .actions {margin-right:0}
 .sheet .close {width:44px;height:44px}
-#seek.scrubbing::-webkit-slider-thumb {opacity:1;transform:scale(1.3)}
-#seek.scrubbing::-moz-range-thumb {opacity:1}
 .times {pointer-events:none}
-@media (pointer:coarse) {
-  #seek::-webkit-slider-thumb {opacity:1}
-  #seek::-moz-range-thumb {opacity:1}
+@media (any-pointer:coarse) {
+  #seekDot {opacity:1}
 }
 .library-tabs {
   display:flex;

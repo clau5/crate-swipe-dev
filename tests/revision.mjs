@@ -41,6 +41,16 @@ try {
     assert.ok(Math.abs(time/229-ratio)<.015, 'Seek time '+time);
   }
   console.log('PASS no feed controls over session, top and bottom of the touch slider both seek');
+  // The marker should never drift from the rail, including near either end.
+  for (const fraction of [0,10/229,.5,.96,1]) {
+    await p.locator('#seek').fill(String(Math.round(fraction*1000)));
+    const [bar,fill,dot]=await Promise.all(['.seek-track','#seekFill','#seekDot'].map(s=>p.locator(s).boundingBox()));
+    assert.ok(Math.abs(dot.x+dot.width/2-(fill.x+fill.width))<.1);
+    assert.ok(Math.abs(dot.y+dot.height/2-(bar.y+bar.height/2))<.1);
+    assert.ok(Math.abs(seek.y+seek.height/2-(bar.y+bar.height/2))<.1);
+    assert.ok(Math.abs(dot.x+dot.width/2-(bar.x+bar.width*fraction))<.5);
+  }
+  console.log('PASS scrubber marker, touch area and progress fill stay aligned from start to finish');
   await p.locator('[data-library="wants"]').tap();
   assert.match(await p.locator('#libraryRows').innerText(),/Second thoughts/i);
   assert.equal(inventory.length,0);

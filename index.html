@@ -39,7 +39,7 @@
 <button id="sound" hidden>Tap to turn sound on</button><div id="hint" hidden>Tap the cover once to allow sound on this device</div>
 <footer id="dock" hidden aria-label="Now playing">
   <div class="identity"><div class="titles"><div class="artist" id="artist"></div><div class="track" id="track"></div></div><div class="actions"><button class="like" id="panelPlay" aria-label="Play with sound">▶</button><button class="like" id="share" aria-label="Share this track"><img src="assets/icons/share.svg" width="24" height="24" alt=""></button><button class="like" id="heart" aria-label="Add record to wantlist" aria-pressed="false"><img src="assets/icons/heart-outline.svg" width="24" height="24" alt=""></button></div></div>
-  <div class="progress"><div class="seek-track"><div id="seekFill"></div><input id="seek" disabled type="range" min="0" max="1000" value="0" aria-label="Seek in track"></div><div class="times"><span id="elapsed">0:00</span><span id="duration">0:00</span></div></div>
+  <div class="progress"><div class="seek-track"><div id="seekFill" aria-hidden="true"><span id="seekDot"></span></div><input id="seek" disabled type="range" min="0" max="1000" value="0" aria-label="Seek in track"></div><div class="times"><span id="elapsed">0:00</span><span id="duration">0:00</span></div></div>
   <a class="youtube" id="youtube" target="_blank" rel="noopener noreferrer"><img src="assets/icons/play.svg" width="14" height="14" alt=""><span id="videoTitle"></span></a>
   <p id="matchWarning" class="small" hidden></p>
 </footer>
