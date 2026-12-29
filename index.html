@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#000000">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="app-version" content="crate-swipe 3.1.9-dev">
+<meta name="app-version" content="crate-swipe 3.2.0-dev">
 <meta name="description" content="Dig through vinyl. Discover a track, save a record, find your next favourite.">
 <title>Crate Swipe</title>
 <link rel="icon" href="assets/icons/session.svg" type="image/svg+xml">
@@ -14,7 +14,7 @@
 <link rel="preconnect" href="https://www.youtube.com">
 <link rel="preconnect" href="https://api.discogs.com" crossorigin>
 <link rel="preconnect" href="https://i.ytimg.com">
-<link rel="modulepreload" href="app.js"><link rel="modulepreload" href="core.js"><link rel="modulepreload" href="share.js"><link rel="modulepreload" href="session.js"><link rel="modulepreload" href="playlist.js"><link rel="modulepreload" href="video-availability.js"><link rel="modulepreload" href="catalogue-client.js"><link rel="modulepreload" href="config.js">
+<link rel="modulepreload" href="library-view.js"><link rel="modulepreload" href="app.js"><link rel="modulepreload" href="core.js"><link rel="modulepreload" href="share.js"><link rel="modulepreload" href="session.js"><link rel="modulepreload" href="playlist.js"><link rel="modulepreload" href="video-availability.js"><link rel="modulepreload" href="catalogue-client.js"><link rel="modulepreload" href="config.js">
 <link rel="stylesheet" href="styles.css">
 <script>
 // 3.1.8-dev: start the YouTube API in parallel with the app modules (not after them), and never
@@ -38,8 +38,8 @@
 <div id="paused" aria-hidden="true">Ⅱ</div>
 <button id="sound" hidden>Tap to turn sound on</button><div id="hint" hidden>Tap the cover once to allow sound on this device</div>
 <footer id="dock" hidden aria-label="Now playing">
-  <div class="identity"><div class="titles"><div class="artist" id="artist"></div><div class="track" id="track"></div></div><div class="actions"><button class="like" id="share" aria-label="Share this track"><img src="assets/icons/share.svg" width="24" height="24" alt=""></button><button class="like" id="heart" aria-label="Add record to wantlist" aria-pressed="false"><img src="assets/icons/heart-outline.svg" width="24" height="24" alt=""></button></div></div>
-  <div class="progress"><div class="seek-track"><div id="seekFill"></div><input id="seek" type="range" min="0" max="1000" value="0" aria-label="Seek in track"></div><div class="times"><span id="elapsed">0:00</span><span id="duration">0:00</span></div></div>
+  <div class="identity"><div class="titles"><div class="artist" id="artist"></div><div class="track" id="track"></div></div><div class="actions"><button class="like" id="panelPlay" aria-label="Play with sound">▶</button><button class="like" id="share" aria-label="Share this track"><img src="assets/icons/share.svg" width="24" height="24" alt=""></button><button class="like" id="heart" aria-label="Add record to wantlist" aria-pressed="false"><img src="assets/icons/heart-outline.svg" width="24" height="24" alt=""></button></div></div>
+  <div class="progress"><div class="seek-track"><div id="seekFill"></div><input id="seek" disabled type="range" min="0" max="1000" value="0" aria-label="Seek in track"></div><div class="times"><span id="elapsed">0:00</span><span id="duration">0:00</span></div></div>
   <a class="youtube" id="youtube" target="_blank" rel="noopener noreferrer"><img src="assets/icons/play.svg" width="14" height="14" alt=""><span id="videoTitle"></span></a>
   <p id="matchWarning" class="small" hidden></p>
 </footer>
@@ -72,18 +72,34 @@
   <div class="row" style="margin-top:14px"><button class="pill" id="resetSeen">Reset seen songs</button><button class="pill" id="changeTok">Change token</button></div>
   <p class="small">Only YouTube videos linked on Discogs releases are used. Vinyl only. Swipe up/down to listen. Tap the heart to save a find to your guest session, or directly to your wantlist when connected. Tap share to send someone the song you're hearing. Keys: Space pause · L like · E explore · M mute.</p>
   <p class="small" id="seenCount"></p>
-  <p class="small">Version 3.1.9-dev</p>
+  <p class="small">Version 3.2.0-dev</p>
   <details><summary>Listening stats</summary><div class="stats" id="stats"></div><button class="pill" id="resetStats">Reset stats</button></details>
 
 </dialog>
 <dialog class="sheet" id="session" aria-labelledby="sessionTitle">
-  <div class="sheet-heading"><div><p class="eyebrow">THE RECORDS YOU FOUND</p><h2 id="sessionTitle">This session</h2></div><button class="close" id="closeSession" aria-label="Close this session">×</button></div>
+  <div class="sheet-heading"><div><p class="eyebrow" id="sessionKicker">THE RECORDS YOU FOUND</p><h2 id="sessionTitle">This session</h2></div><button class="close" id="closeSession" aria-label="Close this session">×</button></div>
+  <div class="library-tabs" role="group" aria-label="Saved records">
+    <button data-library="session" aria-pressed="true">Session</button>
+    <button data-library="wants" aria-pressed="false">Wantlist</button>
+    <button data-library="vinyl" aria-pressed="false">Find vinyl</button>
+  </div>
+  <div id="libraryBody" hidden>
+    <p id="libraryIntro" class="small" role="status"></p>
+    <div id="scanControls" hidden>
+      <button id="scanTracks" class="pill">Scan all tracklists</button>
+      <p class="small" id="scanStatus"></p>
+    </div>
+    <input id="libraryQuery" type="search" placeholder="Search artist, track, shop or ID" aria-label="Filter records">
+    <div id="libraryRows"></div>
+  </div>
+  <div id="sessionBody">
   <p class="intro" id="sessionSummary">A few good finds, all in one place.</p>
   <p class="small" id="sessionConnection"></p><p class="small" id="sessionCopy"></p>
   <button class="go" id="syncGuest" hidden>Save to my Discogs</button>
   <p class="notice" id="sessionError" role="alert" hidden></p><button class="pill" id="retryWants" hidden>Retry wantlist</button>
   <div id="sessionRows"></div>
   <div class="session-reset"><button class="pill" id="newSession">Start new session</button><p class="small">Clears this view. Your Discogs wantlist stays as it is.</p></div>
+  </div>
 </dialog>
 <dialog class="sheet" id="release" aria-label="Release details"><div id="releaseContent"></div></dialog>
 <div id="dockHome"></div>

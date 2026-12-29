@@ -13,13 +13,18 @@ export const releases = new Map(songs.map(s=>[s.releaseId,{
 }]));
 export function createAPI(params) {
   let wanted = new Map(JSON.parse(localStorage.getItem('crate_fixture_remote')||'[]'));
+  const notes = JSON.parse(localStorage.getItem('fixtureNotes') || '{}');
   const calls = [], failed = new Set();
-  return {calls,count:0,async req(method,path) {
-    this.count++; calls.push({method,path}); await new Promise(resolve=>setTimeout(resolve,40));
+  return {calls,count:0,async req(method,path,priority,payload) {
+    this.count++; calls.push({method,path,payload}); await new Promise(resolve=>setTimeout(resolve,40));
     const kind = method==='PUT'?'add':method==='DELETE'?'remove':'refresh';
     if (params.get('fail') === kind && !failed.has(kind)) {failed.add(kind);throw Error('Simulated '+kind+' failure');}
-    if (path.includes('/wants?')) return {pagination:{pages:1},wants:[...wanted].map(([id,master_id])=>({id,basic_information:{master_id}}))};
+    if (path.includes('/wants?')) return {pagination:{pages:1},wants:[...wanted].map(([id,master_id])=>({id,notes:notes[id]||'',basic_information:{...releases.get(id),master_id}}))};
     const id = Number(path.split('/').at(-1));
+    if (method==='GET') return {id,notes:notes[id]||''};
+    if (payload) notes[id]=payload.notes;
+    if (method==='DELETE') delete notes[id];
+    localStorage.setItem('fixtureNotes',JSON.stringify(notes));
     if (method==='PUT') wanted.set(id,songs.find(s=>s.releaseId===id)?.masterId||0);
     if (method==='DELETE') wanted.delete(id);
     localStorage.setItem('crate_fixture_remote',JSON.stringify([...wanted])); return {};

@@ -1,5 +1,6 @@
+import {setupLibrary} from './library-view.js';
 import {GENRES, STYLES, Explorer, Discogs, primaryPick, chooseNext, adaptiveGap, poolVariety, flattenTracks, matchTrack, ytId, artistString, releaseToSongs, slimRelease} from './core.js';
-import {SessionDiscoveries, GuestDiscoveries, guestStatus, trackKey} from './session.js';
+import {SessionDiscoveries, GuestDiscoveries, guestStatus, trackKey, wantRecord} from './session.js';
 import {VideoAvailability} from './video-availability.js';
 import {CatalogueClient} from './catalogue-client.js';
 import {sharedCatalogueToken} from './config.js';
@@ -62,16 +63,27 @@ const cache = {
   async open() {
     if (!this.promise) this.promise = new Promise(resolve => {
       try {
+        // Mobile browsers can leave an IndexedDB open request pending after suspension.
+        const timer = setTimeout(()=>resolve(null),1200);
         const req = indexedDB.open('crateswipe', 1);
         req.onupgradeneeded = () => req.result.createObjectStore('kv', {keyPath:'k'}).createIndex('t', 't');
-        req.onsuccess = () => resolve(req.result); req.onerror = () => resolve(null);
+        req.onsuccess = () => { clearTimeout(timer); resolve(req.result); };
+        req.onerror = req.onblocked = () => { clearTimeout(timer); resolve(null); };
       } catch { resolve(null); }
     });
     return this.promise;
   },
   async get(key) {
     const db = await this.open(); if (!db) return null;
-    return new Promise(resolve => { const q = db.transaction('kv').objectStore('kv').get(key); q.onsuccess = () => resolve(q.result || null); q.onerror = () => resolve(null); });
+    return new Promise(resolve => {
+      const timer=setTimeout(()=>resolve(null),1000);
+      const done=value=>{clearTimeout(timer);resolve(value);};
+      try {
+        const q=db.transaction('kv').objectStore('kv').get(key);
+        q.onsuccess=()=>done(q.result || null);
+        q.onerror=()=>done(null);
+      } catch { done(null); }
+    });
   },
   async put(key, value) {
     const db = await this.open(); if (!db) return;
@@ -90,6 +102,9 @@ function show(dialog) {
   if (currentModal) hide({restorePlayback:false,returnSetup:false});
   opener = document.activeElement;
   currentModal = dialog;
+  cancelScrub();
+  $('#pA').inert = true;
+  clearUnlock();
   document.body.classList.add('overlay');
   $('#veil').hidden = false;
   for (const el of [$('#feed'),$('#bar'),$('#empty')]) el.inert = true;
@@ -98,6 +113,8 @@ function show(dialog) {
   dialog.setAttribute('aria-modal','true');
   // Non-top-layer dialog keeps the original YouTube iframe nodes stable during iOS sound unlock.
   dialog.show();
+  dialog.scrollTop = 0;
+  if (dialog.contains($('#dock'))) dialog.style.setProperty('--panel-dock',$('#dock').offsetHeight+'px');
   updateSound();
   requestAnimationFrame(syncGeometry);
 }
@@ -108,6 +125,8 @@ function hide(options) {
   }
   const old = currentModal; if (!old) return;
   currentModal = null; old.close();
+  cancelScrub();
+  $('#pA').inert = false;
   // Closing Filters without a dig: back to the shared track instead of sitting on the gate.
   if (old === $('#pick') && shareGate && sharedCard && cards[active] === sharedCard) $('#feed').scrollTop = sharedCard.el.offsetTop;
   $('#dockHome').after($('#dock')); document.body.classList.remove('overlay');
@@ -123,7 +142,8 @@ function hide(options) {
   renderDock();
   updateSound();
   requestAnimationFrame(syncGeometry);
-  opener?.isConnected && opener.focus();
+  if (ready[current] && playRequested && soundOn && players[current].getPlayerState() === 2) needTap();
+  opener?.isConnected && opener.focus({preventScroll:true});
 }
 $('#veil').onclick = hide;
 document.querySelectorAll('dialog').forEach(dialog => {
@@ -140,8 +160,8 @@ async function openPick() {
   $('#hideSeen').checked = opts.hideSeen !== false; $('#autoNext').checked = opts.autoNext !== false; $('#playMode').value = opts.playMode === 'run' ? 'run' : 'explore';
   $('#seenCount').textContent = `${seen.size.toLocaleString()} songs seen on this device.`;
   const s = explorer?.state.stats || {};
-  $('#stats').textContent = `Songs played: ${stats.played}\nUnavailable videos skipped: ${stats.dead}\nYouTube errors: ${JSON.stringify(stats.codes)}\nThis dig: ${explorer?.fetched || 0} releases, ${s.songs || 0} songs\nHigh / probable / unmatched: ${s.conf_high || 0} / ${s.conf_low || 0} / ${s.conf_none || 0}\nAPI requests: ${api?.count || 0}\nCached records: ${await cache.count()} (cap 4000)`;
   show($('#pick'));
+  $('#stats').textContent = `Songs played: ${stats.played}\nUnavailable videos skipped: ${stats.dead}\nYouTube errors: ${JSON.stringify(stats.codes)}\nThis dig: ${explorer?.fetched || 0} releases, ${s.songs || 0} songs\nHigh / probable / unmatched: ${s.conf_high || 0} / ${s.conf_low || 0} / ${s.conf_none || 0}\nAPI requests: ${api?.count || 0}\nCached records: ${await cache.count()} (cap 4000)`;
 }
 $('#chip').onclick = openPick;
 function openSetup() {
@@ -200,8 +220,11 @@ async function loadWants() {
     const records = []; let page = 1, pages = 1;
     do {
       const d = await client.get('/users/' + encodeURIComponent(account.username) + '/wants?per_page=100&page=' + page, 2);
-      pages = d.pagination?.pages || 1;
-      for (const w of d.wants || []) records.push({id:w.id,masterId:w.basic_information?.master_id || 0});
+      if (!Array.isArray(d?.wants) || !Number.isInteger(d.pagination?.pages)) throw Error('Incomplete wantlist');
+      pages = d.pagination.pages || 1;
+      for (const w of d.wants) records.push(wantRecord(w));
+      if (page === pages && Number.isInteger(d.pagination.items) && records.length !== d.pagination.items)
+        throw Error('Incomplete wantlist');
       page++;
     } while (page <= pages);
     return records;
@@ -246,15 +269,15 @@ function setBackdrop(song) {
 const digSig = () => JSON.stringify([opts.genre||'',opts.style||'',opts.y1||'',opts.y2||'',opts.label||'',opts.country||'']);
 let carried = new Set();
 function saveNext() {
-  if (fixture || !model || !cards.length) return;
-  const songs = [...cards.slice(active+1).filter(c => c !== sharedCard && !c.song.dead).map(c => c.song), ...pool]
-    .filter(s => !seen.has(s.vid) && !deadIds.has(s.vid)).slice(0,4);
+  if (fixture || !model || !cards.length || shareGate) return;
+  const songs = [...cards.slice(active+1).filter(c => c !== sharedCard && !c.song.dead).map(c => c.song), ...pool, ...reserve]
+    .filter(s => !seen.has(s.vid) && !deadIds.has(s.vid)).slice(0,8);
   storage.set('dx_next',{sig:digSig(),t:Date.now(),songs});
 }
 function restoreNext() {
   const saved = storage.get('dx_next',null); carried = new Set();
-  if (!saved || saved.sig !== digSig() || !(Date.now()-saved.t < 3*864e5) || !Array.isArray(saved.songs)) return;
-  for (const s of saved.songs) if (s && /^[\w-]{11}$/.test(s.vid) && !seen.has(s.vid) && !deadIds.has(s.vid) && !carried.has(s.vid)) { carried.add(s.vid); addCard({...s}); }
+  if (!saved || saved.sig !== digSig() || !(Date.now()-saved.t < 90*864e5) || !Array.isArray(saved.songs)) return;
+  for (const s of saved.songs.slice(0,8)) if (s && Number.isSafeInteger(s.releaseId) && /^[\w-]{11}$/.test(s.vid) && !seen.has(s.vid) && !deadIds.has(s.vid) && !carried.has(s.vid)) { carried.add(s.vid); addCard({...s}); }
 }
 addEventListener('pagehide',saveNext);
 document.addEventListener('visibilitychange',() => { if (document.hidden) saveNext(); });
@@ -277,6 +300,7 @@ async function start() {
     $('#feed').append(keep.el); observer.observe(keep.el); addGate(); setGate('Digging through Discogs…',true);
     $('#empty').hidden = true; $('#feed').scrollTop = gate.offsetTop;
   }
+  carried = new Set();
   if (!keep && !fixture) { restoreNext(); if (cards.length) fill(); }
   if (fixture) {
     const checks = await Promise.all(fixtureData.songs.map(s => videoAvailability.check(s.vid)));
@@ -289,7 +313,7 @@ async function start() {
   const next = new Explorer(discoveryClient, {...opts, years, cache,hitTarget:model.isGuest?30:300, skipVid:{has:id => deadIds.has(id) || carried.has(id) || id === sharedCard?.song.vid || (opts.hideSeen !== false && seen.has(id))},
     checkVideo:id => videoAvailability.check(id),
     shouldPause:() => Math.max(0,cards.length-active-1) + poolVariety(pool,cards.slice(-gap).map(c=>c.song),gap) >= buffer,
-    onSongs:(songs, x) => { if (explorer !== x) return; guestServiceUnavailable = false; const choice = primaryPick(songs); pool.push(choice.pick); reserve.push(...choice.rest); fill(); },
+    onSongs:(songs, x) => { if (explorer !== x) return; guestServiceUnavailable = false; const choice = primaryPick(songs); pool.push(choice.pick); reserve.push(...choice.rest); fill(); saveNext(); },
     onProgress:(x, error) => {
       if (explorer !== x || x.stopped) return;
       if (x.total) { gap = adaptiveGap(x.total,x.fetched,x.withSongs); buffer = model.isGuest ? 5 : Math.max(10,2*gap); }
@@ -435,6 +459,7 @@ function replay(song, source, list, index) {
 }
 function play(song, source = 'feed', list = [], index = -1, time = null, paused = false) {
   if (!song) return;
+  cancelScrub();
   playing = {source,song,list,index}; setBackdrop(song); renderDock();
   requestAnimationFrame(syncGeometry);
   clearPlaybackTimers(); playRequested = !paused; $('#paused').style.display = 'none';
@@ -549,7 +574,7 @@ function onState(k, event) {
     if (pos >= 0 && pos < playlistIds.length-1) endTimer = setTimeout(() => { if (ready[current] && players[current].getPlayerState() === 0 && !syncPlaylist()) advance(); },2500);
     else advance();
   }
-  renderSession();
+  updateSound(); renderSession();
 }
 function onError(k, event) {
   if (k === current) syncPlaylist();
@@ -596,7 +621,7 @@ function discardUnavailable(vid) {
 }
 function needTap() {
   if (!ready[current] || !playRequested) return;
-  if (currentModal && !['session','release'].includes(currentModal.id)) return;
+  if (currentModal) { updateSound(); return; }
   // Sound stays on: the user only ever turns it off with mute. If nothing has been unlocked yet,
   // show the plain "turn sound on" button; otherwise arm the invisible tap target over the cover.
   if (!soundOn) { updateSound(); return; }
@@ -607,7 +632,15 @@ function needTap() {
   $('#hint').hidden = false; $('#sound').hidden = true;
 }
 function clearUnlock() { wrap(current).classList.remove('unlock'); $('#hint').hidden = true; }
-function updateSound() { $('#sound').hidden = (currentModal && !['session','release'].includes(currentModal.id)) || !playing.song || soundOn || !ready[current] || wrap(current).classList.contains('unlock'); }
+function updateSound() {
+  $('#sound').hidden = !!currentModal || !playing.song || soundOn || !ready[current] || wrap(current).classList.contains('unlock');
+  const button = $('#panelPlay');
+  button.disabled = !ready[current];
+  const audible = soundOn && ready[current] && players[current].getPlayerState() === 1;
+  button.textContent = audible ? 'Ⅱ' : '▶';
+  button.setAttribute('aria-label', audible ? 'Pause' : soundOn ? 'Play' : 'Play with sound');
+}
+$('#panelPlay').onclick = togglePlay;
 function soundTap() {
   if (!ready[current]) return;
   clearTimeout(soundTimer); clearUnlock();
@@ -672,12 +705,14 @@ function initYouTube() {
   script.onerror = failed; document.head.append(script);
 }
 
+function isLiked(target,song) { return target?.isGuest ? target.has(song) : !!target?.liked(song); }
 function renderDock() {
   $('#changeTok').textContent = model?.isGuest ? 'Connect Discogs' : 'Change account';
   const releaseButton = $('#releaseLike');
+  if (currentModal === $('#release') && playing.source === 'release') releaseSong = playing.song;
   if (releaseButton && releaseSong && model) {
     const target = actionModel(releaseSong);
-    releaseButton.textContent = target.has(releaseSong) ? target.isGuest ? 'Remove from session' : 'Remove from wantlist' : target.isGuest ? 'Save to session' : 'Add to wantlist';
+    releaseButton.textContent = isLiked(target,releaseSong) ? 'Unlike track' : 'Like this track';
     releaseButton.disabled = target.health !== 'ready' || target.busy(releaseSong) || guestSession?.syncing;
   }
   const song = playing.song; $('#dock').hidden = !song || (currentModal && !['session','release'].includes(currentModal.id));
@@ -685,9 +720,9 @@ function renderDock() {
   $('#artist').textContent = song.artist; $('#track').textContent = song.trackTitle || song.videoTitle;
   $('#youtube').href = 'https://www.youtube.com/watch?v=' + song.vid; $('#videoTitle').textContent = song.videoTitle;
   const target = model && actionModel(song);
-  const wanted = !!target?.has(song), busy = !!target?.busy(song) || !!guestSession?.syncing;
+  const wanted = isLiked(target,song), busy = !!target?.busy(song) || !!guestSession?.syncing;
   $('#heart').classList.toggle('on',wanted); $('#heart').setAttribute('aria-pressed',String(wanted)); $('#heart').setAttribute('aria-busy',String(busy));
-  $('#heart').setAttribute('aria-label',target?.isGuest ? wanted ? 'Remove track from session' : 'Save track to session' : wanted ? 'Remove record from wantlist' : 'Add record to wantlist');
+  $('#heart').setAttribute('aria-label',target?.isGuest ? wanted ? 'Remove track from session' : 'Save track to session' : wanted ? 'Unlike this track' : 'Like track and save to wantlist');
   $('#heart').disabled = !target || target.health !== 'ready' || busy;
   const warning = deadIds.has(song.vid) ? 'Video unavailable · open in YouTube or try another track' : song.conf === 'low' ? 'Probable track match' : song.conf === 'none' ? 'Track unmatched · showing the YouTube title' : '';
   $('#matchWarning').textContent = warning; $('#matchWarning').hidden = !warning;
@@ -705,7 +740,8 @@ async function shareTrack(song) {
 async function like(song) {
   if (!song || !model) return;
   const target = actionModel(song), result = await target.toggle(song);
-  if (result) notify(target.isGuest ? result.adding ? 'Saved to this session' : 'Removed from this session' : dryRun && !fixture ? 'Dry run: no Discogs change sent.' : result.adding ? 'Added to wantlist · saved in this session' : 'Removed record from wantlist');
+  if (result && target.error) notify(target.error,6000);
+  else if (result) notify(target.isGuest ? result.adding ? 'Saved to this session' : 'Removed from this session' : dryRun && !fixture ? 'Dry run: no Discogs change sent.' : result.adding ? 'Liked track · saved to wantlist' : result.removedRecord ? 'Removed from wantlist' : 'Track unliked · record kept');
   if (target.error) notify(target.error,10000);
   if (playing.source === 'session') {
     playing.list = reviewItems(); playing.index = playing.list.findIndex(s=>trackKey(s)===trackKey(playing.song));
@@ -730,6 +766,7 @@ function syncGeometry() {
 }
 new ResizeObserver(() => {
   if (!currentModal) document.documentElement.style.setProperty('--dock-h',$('#dock').offsetHeight+'px');
+  else if (currentModal.contains($('#dock'))) currentModal.style.setProperty('--panel-dock',$('#dock').offsetHeight+'px');
   requestAnimationFrame(syncGeometry);
 }).observe($('#dock'));
 window.addEventListener('resize',()=>requestAnimationFrame(syncGeometry));
@@ -745,21 +782,51 @@ function updateSeek() {
   $('#elapsed').textContent = fmt(time); $('#duration').textContent = fmt(total); $('#seek').setAttribute('aria-valuetext',`${fmt(time)} of ${fmt(total)}`);
 }
 $('#seek').addEventListener('input', () => {
-  seekDragging = true; const total = players[current]?.getDuration() || 0, time = Number($('#seek').value)/1000*total;
+  seekDragging = true; const total = players[current]?.getDuration() || playing.song?.duration || 0, time = Number($('#seek').value)/1000*total;
   $('#seekFill').style.width = Number($('#seek').value)/10+'%'; $('#elapsed').textContent = fmt(time);
 });
 $('#seek').addEventListener('change', () => {
-  const total = players[current]?.getDuration() || 0; players[current]?.seekTo(Number($('#seek').value)/1000*total,true); seekDragging = false; updateSeek();
+  const total = players[current]?.getDuration() || playing.song?.duration || 0; players[current]?.seekTo(Number($('#seek').value)/1000*total,true); seekDragging = false; updateSeek();
 });
-$('#seek').addEventListener('pointercancel', () => { seekDragging = false; updateSeek(); });
+// Map the full touch surface to the song, including the gutter around the thin rail.
+const slider = $('#seek');
+let pointer = null;
+function cancelScrub() {
+  if (pointer !== null && slider.hasPointerCapture(pointer)) slider.releasePointerCapture(pointer);
+  pointer = null; seekDragging = false;
+  slider.classList.remove('scrubbing');
+}
+function scrub(event) {
+  const box = slider.getBoundingClientRect();
+  slider.value = Math.max(0,Math.min(1000,(event.clientX-box.left)*1000/box.width));
+  slider.dispatchEvent(new Event('input'));
+}
+slider.onpointerdown = event => {
+  if (event.button !== 0 || !event.isPrimary || slider.disabled || !ready[current]) return;
+  event.preventDefault();
+  slider.focus({preventScroll:true});
+  pointer = event.pointerId; slider.setPointerCapture(pointer);
+  slider.classList.add('scrubbing'); scrub(event);
+};
+slider.onpointermove = event => { if (pointer === event.pointerId) scrub(event); };
+slider.onpointerup = event => {
+  if (event.pointerId !== pointer) return;
+  scrub(event); cancelScrub(); slider.dispatchEvent(new Event('change'));
+};
+slider.onlostpointercapture = slider.onpointercancel = event => {
+  if (pointer === event.pointerId) { cancelScrub(); updateSeek(); }
+};
+window.addEventListener('blur',cancelScrub);
 setInterval(updateSeek,250);
 
+const library = setupLibrary({getModel:()=>model,reviewItems,loadRelease,connect:openSetup});
 function renderSession() {
   if (!model) return;
+  library.refresh();
   const items = reviewItems(), records = new Set(items.map(s=>s.wantedReleaseId || s.releaseId)).size;
   const remaining = model.isGuest ? items.length : guestSession.unsaved(model.username).length;
   $('#sessionConnection').textContent = model.isGuest ? 'Guest session · saved on this device' : 'Connected as @' + model.username;
-  $('#sessionCopy').textContent = model.isGuest ? 'Your finds stay in this browser. Releases may also be saved to Crate’s shared wantlist. Add your own token to save these finds to your Discogs.' : remaining ? 'Your guest finds are kept here until they can be saved to your account.' : 'Saved to your Discogs wantlist. Listen again, or remove a record.';
+  $('#sessionCopy').textContent = model.isGuest ? 'Your finds stay in this browser. Releases may also be saved to Crate’s shared wantlist. Add your own token to save these finds to your Discogs.' : remaining ? 'Your guest finds are kept here until they can be saved to your account.' : 'Hearts save individual tracks in your Discogs wantlist notes.';
   $('#syncGuest').hidden = !remaining;
   $('#syncGuest').textContent = model.isGuest ? 'Save to my Discogs' : guestSession.syncing ? 'Saving finds…' : 'Save remaining guest finds';
   $('#syncGuest').disabled = guestSession.syncing || model.health === 'loading';
@@ -786,8 +853,9 @@ function renderSession() {
     const target = actionModel(song), shared = target.isGuest ? 0 : items.filter(s=>s.wantedReleaseId===song.wantedReleaseId).length;
     const status = target.isGuest && !model.isGuest ? guestStatus(song,model.username) === 'failed' ? 'Not saved · retry available' : 'Waiting to save' : '';
     const isPlaying = playing.source==='session' && playing.song?.vid===song.vid && ready[current] && players[current].getPlayerState()===1;
-    return `<div class="find-row"><button class="find-play ${isPlaying?'playing':''}" data-play="${index}" aria-label="${isPlaying?'Pause':'Replay'} ${esc(song.trackTitle||song.videoTitle)}"><span class="find-art">${https(song.cover) || (fixture && song.cover?.startsWith('tests/')) ? `<img src="${esc(song.cover)}" alt="" loading="lazy">` : ''}<span class="replay-badge">${isPlaying?'Ⅱ':'<img src="assets/icons/play.svg" width="14" height="14" alt="">'}</span></span><span class="find-info"><b>${esc(song.trackTitle||song.videoTitle)}</b><span>${esc(song.artist)}</span><span>${esc(song.releaseTitle)}</span>${status?`<span class="record-note">${status}</span>`:''}${shared>1?`<span class="record-note">${shared} tracks share this record · removal affects all of them</span>`:''}</span></button><button class="like on" data-remove="${index}" aria-label="Remove ${esc(song.releaseTitle)} from ${target.isGuest?'this session':'wantlist'}" aria-busy="${target.busy(song)}" ${target.busy(song)||target.health!=='ready'||guestSession.syncing?'disabled':''}><img src="assets/icons/heart-filled.svg" width="24" height="24" alt=""></button></div>`;
+    return `<div class="find-row"><button class="find-play ${isPlaying?'playing':''}" data-play="${index}" aria-label="${isPlaying?'Pause':'Replay'} ${esc(song.trackTitle||song.videoTitle)}"><span class="find-art">${https(song.cover) || (fixture && song.cover?.startsWith('tests/')) ? `<img src="${esc(song.cover)}" alt="" loading="lazy">` : ''}<span class="replay-badge">${isPlaying?'Ⅱ':'<img src="assets/icons/play.svg" width="14" height="14" alt="">'}</span></span><span class="find-info"><b>${esc(song.trackTitle||song.videoTitle)}</b><span>${esc(song.artist)}</span><span>${esc(song.releaseTitle)}</span>${status?`<span class="record-note">${status}</span>`:''}${shared>1?`<span class="record-note">${shared} liked tracks on this record</span>`:''}</span></button><button class="like on" data-remove="${index}" aria-label="Unlike ${esc(song.trackTitle||song.videoTitle)}" aria-busy="${target.busy(song)}" ${target.busy(song)||target.health!=='ready'||guestSession.syncing?'disabled':''}><img src="assets/icons/heart-filled.svg" width="24" height="24" alt=""></button><button class="find-vinyl" data-vinyl="${index}">Find vinyl ↗</button></div>`;
   }).join('');
+  $('#sessionRows').querySelectorAll('[data-vinyl]').forEach(button => { button.onclick = () => library.shopsFor(reviewItems()[Number(button.dataset.vinyl)]); });
   $('#sessionRows').querySelectorAll('[data-play]').forEach(button => { button.onclick = () => { const list=reviewItems(),index=Number(button.dataset.play); replay(list[index],'session',list,index); renderSession(); }; });
   $('#sessionRows').querySelectorAll('[data-remove]').forEach(button => { button.onclick = () => like(reviewItems()[Number(button.dataset.remove)]); });
   if (focusKind) {
@@ -795,7 +863,7 @@ function renderSession() {
     target.focus({preventScroll:true});
   }
 }
-$('#sessionButton').onclick = () => { if (!model) return; show($('#session')); renderSession(); };
+$('#sessionButton').onclick = () => { if (!model) return; library.open(); show($('#session')); renderSession(); };
 $('#retryWants').onclick = loadWants;
 $('#syncGuest').onclick = async () => {
   if (model.isGuest) return openSetup();
@@ -820,11 +888,11 @@ async function openRelease(song) {
   const used = new Set(rows.filter(r=>r.song).map(r=>r.song.vid));
   rows.push(...songs.filter(s=>!used.has(s.vid)).map(s=>({track:{title:s.videoTitle,position:'',duration:fmt(s.duration)},song:s})));
   const list = rows.filter(r=>r.song).map(r=>r.song);
-  $('#releaseContent').innerHTML = `<div class="sheet-heading"><div><p class="eyebrow">BEHIND THE TRACK</p><h2>Explore the record</h2></div><button class="close" id="closeRelease" aria-label="Close release details">×</button></div><div class="release-head"><div class="art">${artHTML(song)}</div><div class="release-copy"><h3>${esc(artistString(rel.artists))}</h3><p>${esc(rel.title)}</p><p>${esc([song.label,rel.year,rel.country].filter(Boolean).join(' · '))}</p><p>${esc((rel.styles||rel.genres||[]).join(', '))}</p></div></div><div class="release-actions"><button class="pill" id="releaseLike">${model.has(song)?'Remove from wantlist':'Add to wantlist'}</button><a href="${esc(https(rel.uri)||'https://www.discogs.com/release/'+song.releaseId)}" target="_blank" rel="noopener noreferrer">Open on Discogs ↗</a></div><ul class="tracklist">${rows.map((row,index)=>`<li>${row.song?`<button data-track="${index}" class="${playing.song?.vid===row.song.vid?'now':''}">`:'<div class="unavailable">'}<span class="pos">${esc(row.track.position)}</span><span class="track-title">${esc(row.track.title)}</span><span class="time">${esc(row.track.duration||'')}</span>${row.song?'<img src="assets/icons/play.svg" width="14" height="14" alt="">':''}${row.song?'</button>':'</div>'}</li>`).join('')}</ul>${!list.length?'<p class="small">No playable videos linked on this release.</p>':''}`;
+  $('#releaseContent').innerHTML = `<div class="sheet-heading"><div><p class="eyebrow">BEHIND THE TRACK</p><h2>Explore the record</h2></div><button class="close" id="closeRelease" aria-label="Close release details">×</button></div><div class="release-head"><div class="art">${artHTML(song)}</div><div class="release-copy"><h3>${esc(artistString(rel.artists))}</h3><p>${esc(rel.title)}</p><p>${esc([song.label,rel.year,rel.country].filter(Boolean).join(' · '))}</p><p>${esc((rel.styles||rel.genres||[]).join(', '))}</p></div></div><div class="release-actions"><button class="pill" id="releaseLike">Like this track</button><a href="${esc(https(rel.uri)||'https://www.discogs.com/release/'+song.releaseId)}" target="_blank" rel="noopener noreferrer">Open on Discogs ↗</a></div><ul class="tracklist">${rows.map((row,index)=>`<li>${row.song?`<button data-track="${index}" class="${playing.song?.vid===row.song.vid?'now':''}">`:'<div class="unavailable">'}<span class="pos">${esc(row.track.position)}</span><span class="track-title">${esc(row.track.title)}</span><span class="time">${esc(row.track.duration||'')}</span>${row.song?'<img src="assets/icons/play.svg" width="14" height="14" alt="">':''}${row.song?'</button>':'</div>'}</li>`).join('')}</ul>${!list.length?'<p class="small">No playable videos linked on this release.</p>':''}`;
   wireArt($('#releaseContent .art')); show($('#release'));
   renderDock();
   $('#closeRelease').onclick = hide;
-  $('#releaseLike').onclick = async () => { await like(song); renderDock(); };
+  $('#releaseLike').onclick = async () => { await like(releaseSong); renderDock(); };
   $('#releaseContent').querySelectorAll('[data-track]').forEach(button => { button.onclick = () => {
     const s = rows[Number(button.dataset.track)].song; replay(s,'release',list,list.indexOf(s));
     $('#releaseContent').querySelectorAll('[data-track]').forEach(b=>b.classList.toggle('now',b===button));
@@ -864,7 +932,8 @@ async function boot() {
     return;
   }
   initYouTube(); api = catalogue; model = guestSession; renderSession();
-  const token = localStorage.getItem('dx_token'), username = storage.get('dx_user','');
+  let token; try { token = localStorage.getItem('dx_token'); } catch { /* private browsing */ }
+  const username = storage.get('dx_user','');
   if (token && username) connect(token,username);
   if (share) startShared();
   else if (token && username) { if (opts.style || opts.genre || opts.label) start(); else { showHome(); openPick(); } }

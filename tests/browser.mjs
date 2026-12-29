@@ -373,19 +373,19 @@ try {
     assert.equal(await page.locator('.card').first().locator('.art img').count(),0);
     assert.match(await page.locator('#matchWarning').innerText(),/unmatched/);await page.screenshot({path:output+'/missing-artwork.png'});
   });
-  await check('double-tap and keyboard likes use the same immediate record toggle',async()=>{
-    const before=await page.evaluate(()=>window.crateFixture.model.has(window.crateFixture.playing.song));
+  await check('double-tap and keyboard likes use the same immediate track toggle',async()=>{
+    const before=await page.evaluate(()=>window.crateFixture.model.liked(window.crateFixture.playing.song));
     const count=(await calls()).length;
     await page.locator('.card .art').first().dblclick();
-    await page.waitForFunction(expected=>window.crateFixture.model.has(window.crateFixture.playing.song)!==expected,before);
+    await page.waitForFunction(expected=>window.crateFixture.model.liked(window.crateFixture.playing.song)!==expected,before);
     assert.equal((await calls()).length,count+1);
     await page.locator('body').click({position:{x:8,y:8}});await page.keyboard.press('l');
-    await page.waitForFunction(expected=>window.crateFixture.model.has(window.crateFixture.playing.song)===expected,before);
+    await page.waitForFunction(expected=>window.crateFixture.model.liked(window.crateFixture.playing.song)===expected,before);
     assert.equal((await calls()).length,count+2);
   });
   await check('production entry: connect, discover, like, reload, replay and remove with mocked endpoints',async()=>{
     const isolated=await browser.newContext({viewport:{width:402,height:874},reducedMotion:'reduce'}), live=await isolated.newPage();
-    live.setDefaultTimeout(15000); const remote=new Map(),writes=[];let releaseRequests=0,retrying=false;
+    live.setDefaultTimeout(15000); const remote=new Map(),notes=new Map(),writes=[];let releaseRequests=0,retrying=false;
     live.on('pageerror',pageError);
     await live.route('**/*',async route=>{
       const request=route.request(),url=new URL(request.url());
@@ -401,10 +401,13 @@ try {
         if (++releaseRequests===2) {retrying=true;return route.fulfill({status:429,contentType:'application/json',body:'{}'});}
         body=releases.get(Number(url.pathname.split('/').at(-1)));
       }
-      else if(request.method()==='GET' && url.pathname.includes('/wants')) body={pagination:{pages:1},wants:[...remote].map(([id,master_id])=>({id,basic_information:{master_id}}))};
+      else if(request.method()==='GET' && url.pathname.includes('/wants/')) {
+        const id=Number(url.pathname.split('/').at(-1)); body={id,notes:notes.get(id)};
+      }
+      else if(request.method()==='GET' && url.pathname.includes('/wants')) body={pagination:{pages:1},wants:[...remote].map(([id,master_id])=>({id,notes:notes.get(id),basic_information:{master_id}}))};
       else if(['PUT','DELETE'].includes(request.method()) && url.pathname.includes('/wants/')) {
         const id=Number(url.pathname.split('/').at(-1));writes.push(request.method());
-        if(request.method()==='PUT')remote.set(id,releases.get(id).master_id);else remote.delete(id);body={};
+        if(request.method()==='PUT'){notes.set(id,request.postDataJSON().notes);remote.set(id,releases.get(id).master_id);}else remote.delete(id);body={};
       } else throw Error('Unexpected mock request '+request.method()+' '+url.pathname);
       return route.fulfill({contentType:'application/json',headers:{'Access-Control-Allow-Origin':'*'},body:JSON.stringify(body)});
     });

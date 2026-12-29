@@ -312,9 +312,11 @@ button,a {
 #seek {
   position:absolute;
   left:0;
-  top:-20px;
+  top:-26px;
   width:100%;
-  height:44px;
+  height:60px;
+  z-index:1;
+  padding:0;
   margin:0;
   appearance:none;
   -webkit-appearance:none;
@@ -570,7 +572,7 @@ button,a {
   font-weight:500;
   color:var(--mut)
 }
-.sheet input:not([type=checkbox]),.sheet select {
+.sheet input:not([type=checkbox],[type=range]),.sheet select {
   width:100%;
   border-radius:12px;
   border:1px solid #ffffff18;
@@ -803,7 +805,7 @@ body.overlay #dock {
   width:100%;
   margin-top:24px;
   padding:20px 0 max(20px,env(safe-area-inset-bottom));
-  background:linear-gradient(#0b0b0cf5,#0b0b0c);
+  background:#0b0b0c;
   z-index:10;
   border-top:1px solid #ffffff16
 }
@@ -816,7 +818,7 @@ body.overlay #dock .track {
   line-height:20px
 }
 body.overlay #dock .progress {
-  margin-top:20px
+  margin-top:26px
 }
 body.overlay #dock .youtube {
   margin-top:12px
@@ -824,15 +826,6 @@ body.overlay #dock .youtube {
 /* Pause glyph is for the cover stage only; sheets already show pause via the dock. */
 body.overlay #paused {
   display:none!important
-}
-body.overlay #sound {
-  top:auto;
-  bottom:14px;
-  z-index:50
-}
-body.overlay #hint {
-  top:50%;
-  z-index:50
 }
 @keyframes spin {
   to {
@@ -918,7 +911,8 @@ body.overlay #hint {
   z-index:10
 }
 .sheet.with-player {
-  padding-bottom:240px
+  padding-bottom:calc(var(--panel-dock,200px) + 24px);
+  scroll-padding-bottom:calc(var(--panel-dock,200px) + 16px)
 }
 .find-play {
   grid-column:1/3;
@@ -965,8 +959,8 @@ body.overlay #dock {
 }
 #pA,#paused{top:var(--player-center-y,47.5%)}
 #pA.unlock{width:var(--player-art-size,var(--art))!important;height:var(--player-art-size,var(--art))!important}
-#sound,body.overlay #sound{top:calc(var(--player-center-y,47.5%) + var(--player-art-size,var(--art))/2 - 50px);bottom:auto}
-#hint,body.overlay #hint{top:calc(var(--player-center-y,47.5%) + var(--player-art-size,var(--art))/2 + 12px)}
+#sound{top:calc(var(--player-center-y,47.5%) + var(--player-art-size,var(--art))/2 - 50px);bottom:auto}
+#hint{top:calc(var(--player-center-y,47.5%) + var(--player-art-size,var(--art))/2 + 12px)}
 
 /* 3.1.7-dev: share control + share-link "start your own dig" gate */
 .actions {
@@ -1005,4 +999,100 @@ body.overlay #dock {
 }
 .card.gate .pill {
   margin-top:8px
+}
+
+/* No floating feed controls or transparent iframe hit target over a sheet. */
+body.overlay :is(#sound,#hint), body:not(.overlay) #panelPlay {display:none!important}
+body.overlay #pA {pointer-events:none!important;z-index:-1!important}
+body.overlay #dock {box-shadow:0 0 0 28px #0b0b0c;clip-path:inset(0 -28px 0)}
+body.overlay .identity {gap:8px}
+body.overlay .titles > * {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body.overlay .actions {margin-right:0}
+.sheet .close {width:44px;height:44px}
+#seek.scrubbing::-webkit-slider-thumb {opacity:1;transform:scale(1.3)}
+#seek.scrubbing::-moz-range-thumb {opacity:1}
+.times {pointer-events:none}
+@media (pointer:coarse) {
+  #seek::-webkit-slider-thumb {opacity:1}
+  #seek::-moz-range-thumb {opacity:1}
+}
+.library-tabs {
+  display:flex;
+  gap:4px;
+  padding:4px;
+  border-radius:28px;
+  margin-bottom:18px;
+  background:#ffffff0e
+}
+.library-tabs button {
+  flex:1;
+  background:none;
+  color:var(--mut);
+  font-size:13px;
+  font-weight:500;
+  min-height:44px;
+  padding:4px;
+  border-radius:24px
+}
+.library-tabs [aria-pressed=true] {background:#f4f4f2;color:#111}
+.find-row {row-gap:0;padding-bottom:5px}
+.find-vinyl {
+  grid-column:2/4;
+  justify-self:start;
+  font-size:13px;
+  background:none;
+  padding:0 12px;
+  margin-left:-12px;
+  min-height:44px;
+  color:#c2dace
+}
+#libraryQuery {font-size:16px;margin-bottom:12px}
+.wanted-row {
+  border-bottom:1px solid #ffffff20;
+  padding:18px 0 10px;
+  display:grid;
+  min-width:0;
+  gap:6px;
+  overflow-wrap:anywhere
+}
+.wanted-row>strong {font-size:17px;font-weight:550;letter-spacing:-.02em}
+.wanted-row>span,.liked-line {color:var(--mut);font-size:13px}
+.wanted-row .pill {justify-self:start;margin-top:8px;min-height:44px}
+.shop-links {display:flex;flex-wrap:wrap;column-gap:15px}
+.shop-links a {display:flex;align-items:center;min-height:44px;color:#ccc;font-size:12px}
+.shop-offer {
+  display:grid;
+  grid-template-columns:1fr auto;
+  gap:4px 10px;
+  padding:15px;
+  margin-top:6px;
+  border-radius:15px;
+  background:#ffffff0d;
+  border:1px solid #ffffff17;
+  text-decoration:none
+}
+.shop-offer :is(strong,b) {font-size:14px;font-weight:550}
+.shop-offer :is(span,small) {grid-column:1/-1;color:var(--mut);font-size:12px}
+.shop-offer .availability {margin-top:5px;color:#b1d6c3}
+@media (max-height:540px) {
+  body.overlay #dock .youtube,body.overlay #matchWarning {display:none}
+  body.overlay #dock {padding:8px 0 max(8px,env(safe-area-inset-bottom))}
+}
+
+/* Keep Close in reach while browsing long wantlists. */
+#session .sheet-heading {
+  position:sticky;
+  top:0;
+  background:#0b0b0c;
+  box-shadow:0 6px #0b0b0c;
+  z-index:2
+}
+#session {scroll-padding-top:calc(var(--top) + 80px)}
+#scanTracks {min-height:44px}
+#scanStatus {margin:8px 0 16px}
+#session .sheet-heading::before {
+  content:"";
+  position:absolute;
+  inset:-100px 0 100%;
+  background:inherit
 }

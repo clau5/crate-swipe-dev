@@ -12,6 +12,7 @@ const results=[],errors=[],shared=new Set();
 async function check(name,fn){await fn();results.push(name);console.log('PASS '+name);}
 async function setup({existing=false,unavailable=false,dry=false}={}) {
   const context=await browser.newContext({viewport:{width:402,height:874},reducedMotion:'reduce'}),page=await context.newPage();page.setDefaultTimeout(15000);
+  const notes=new Map([[11001,'Check price']]);
   const accounts=new Map([['alice',new Map(existing?[[11001,501],[1003,503]]:[])],['bob',new Map()]]),writes=[],personalReads=[],fail=new Set();
   page.on('pageerror',e=>errors.push(e.message));
   if(existing)await context.addInitScript(item=>{
@@ -40,11 +41,21 @@ async function setup({existing=false,unavailable=false,dry=false}={}) {
       else {
         assert.ok(user,'personal requests require a verified personal token');
         assert.ok(url.pathname.startsWith('/users/'+user+'/'),'token cannot target a different account');
-        if(request.method()==='GET') {personalReads.push(url.pathname);body={pagination:{pages:1},wants:[...accounts.get(user)].map(([id,master_id])=>({id,basic_information:{master_id}}))};}
-        else {
-          const id=Number(url.pathname.split('/').at(-1));writes.push({method:request.method(),user,id});
+        const id=Number(url.pathname.split('/').at(-1));
+        if(request.method()==='GET') {
+          personalReads.push(url.pathname);
+          body=id?{id,notes:notes.get(id)||''}:{pagination:{pages:1},wants:[...accounts.get(user)].map(([id,master_id])=>({id,notes:notes.get(id)||'',basic_information:{master_id}}))};
+        } else {
+          writes.push({method:request.method(),user,id});
           if(fail.has(id)) {status=403;body={};}
-          else {if(request.method()==='PUT')accounts.get(user).set(id,releases.get(id)?.master_id || 0);else accounts.get(user).delete(id);body={};}
+          else {
+            assert.equal(request.headers()['content-type'],'application/json');
+            const value=request.postDataJSON().notes;
+            assert.match(value,/Crate Swipe ♥ [AB]1/);
+            if(request.method()==='PUT') accounts.get(user).set(id,releases.get(id)?.master_id || 0);
+            else {assert.equal(request.method(),'POST');assert.match(value,/^Check price\nCrate Swipe/);}
+            notes.set(id,value);body={};
+          }
         }
       }
     } else return route.abort();
@@ -88,7 +99,7 @@ try {
       await likeTwo(page);await connect(page,'bad-token');await page.locator('#saveTok:not(:disabled)').waitFor();assert.equal(await page.locator('#setup').isVisible(),true);assert.equal(t.writes.length,0);
       await page.locator('#tok').fill('token-alice');await page.locator('#saveTok').click();await page.locator('#session').waitFor({state:'visible'});
       assert.equal(await page.locator('[data-play]').count(),3);assert.equal(await page.locator('#syncGuest').isVisible(),false);
-      assert.deepEqual(t.writes,[{method:'PUT',user:'alice',id:1002}]);assert.equal(t.accounts.get('alice').has(11001),true);
+      assert.deepEqual(t.writes.slice().sort((a,b)=>a.id-b.id),[{method:'PUT',user:'alice',id:1002},{method:'POST',user:'alice',id:11001}]);assert.equal(t.accounts.get('alice').has(11001),true);
       await page.reload();await page.locator('#sessionButton').click();await page.waitForFunction(()=>document.querySelectorAll('[data-play]').length===3);
       await page.screenshot({path:output+'guest-synced-mobile.png'});
       await page.locator('#closeSession').click();await page.locator('#chip').click();await page.locator('#changeTok').click();await page.locator('#tok').fill('token-bob');await page.locator('#saveTok').click();
@@ -96,7 +107,7 @@ try {
       await page.waitForFunction(()=>document.querySelector('#sessionConnection').textContent==='Connected as @bob');
       await page.locator('#syncGuest').waitFor({state:'hidden'});
       assert.equal(await page.locator('[data-play]').count(),2);assert.deepEqual([...t.accounts.get('bob').keys()].sort(),[1001,1002]);
-      assert.ok(t.writes.every(w=>w.method==='PUT'));
+      assert.ok(t.writes.filter(w=>w.user==='bob').every(w=>w.method==='PUT'));
     } finally {await t.context.close();}
   });
   await check('partial personal sync survives reload and retries only failed records',async()=>{

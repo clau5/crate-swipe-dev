@@ -153,7 +153,7 @@ class Discogs{
   constructor(token,opts={}){this.token=token;this.gap=opts.gap||1100;this.burst=opts.burst??6;this.parallel=opts.parallel||3;
     this.tokens=this.burst;this.refilled=Date.now();this.active=0;this.writing=false;this.timer=null;this.q=[];this.dry=!!opts.dryRun;this.ua=opts.userAgent;this.count=0;this.dryLog=[];
     this.onAuthError=opts.onAuthError||(()=>{});this.onRateLimit=opts.onRateLimit||(()=>{});}
-  req(method,path,prio=1){return new Promise((res,rej)=>{this.q.push({method,path,prio,res,rej});this.q.sort((a,b)=>b.prio-a.prio);this._pump();});}
+  req(method,path,prio=1,payload){return new Promise((res,rej)=>{this.q.push({method,path,prio,payload,res,rej});this.q.sort((a,b)=>b.prio-a.prio);this._pump();});}
   get(p,prio){return this.req('GET',p,prio);}
   _take(){const now=Date.now();this.tokens=Math.min(this.burst,this.tokens+(now-this.refilled)/this.gap);this.refilled=now;
     if(this.tokens>=1){this.tokens--;return 0;}return Math.ceil((1-this.tokens)*this.gap);}
@@ -174,7 +174,13 @@ class Discogs{
         try{
           const h={'Authorization':'Discogs token='+this.token};
           if(this.ua)h['User-Agent']=this.ua;
-          const r=await fetch('https://api.discogs.com'+job.path,{method:job.method,headers:h});
+          const options={method:job.method,headers:h};
+          if(job.payload !== undefined) {
+            h['Content-Type']='application/json';
+            options.body=JSON.stringify(job.payload);
+          }
+          if(job.method==='GET' && AbortSignal.timeout)options.signal=AbortSignal.timeout(15000);
+          const r=await fetch('https://api.discogs.com'+job.path,options);
           if(r.status===429&&tries<6){tries++;this.tokens=0;const w=10000*tries;this.onRateLimit(w);await new Promise(x=>setTimeout(x,w));continue;}
           if(r.status===401||r.status===403&&job.path.startsWith('/oauth')){this.onAuthError(r.status);job.rej(Object.assign(new Error('auth '+r.status),{status:r.status}));break;}
           if(r.status>=500&&tries<2){tries++;await new Promise(x=>setTimeout(x,3000));continue;}
@@ -206,7 +212,7 @@ class Explorer{
   async _cached(key,ttlDays,fetcher,slim){
     if(this.cache){try{const c=await this.cache.get(key);if(c&&Date.now()-c.t<ttlDays*864e5){this.cacheHits++;return c.v;}}catch(e){}}
     const v=await fetcher();const sv=slim?slim(v):v;
-    if(this.cache){try{await this.cache.put(key,sv);}catch(e){}}
+    if(this.cache)Promise.resolve().then(()=>this.cache.put(key,sv)).catch(()=>{});
     return sv;
   }
   async _page(year,page){
@@ -217,10 +223,9 @@ class Explorer{
       const pages=Math.min(d.pagination?d.pagination.pages:1,100); // Discogs search stops at 10,000 results (100 pages x 100)
       this.total+=d.pagination?d.pagination.items:0;
       for(let p=2;p<=pages;p++)this.pending.push([year,p]);
-      // page 1 is always the same 100 releases for a dig: with more than 3 pages, file it as just another page (drawn at random later, no extra call)
-      // 3.1.9: when page 1 was just fetched for the first dig, use it now instead of spending another
-      // search call on a random page before the first release (a cached page 1 keeps the random draw).
-      if(pages>3&&this.cacheHits!==before){this.page1.set(year,d);this.pending.push([year,1]);return;}
+      // A cached first page can supply music immediately. Once playing, mix subsequent
+      // cached first pages into the normal random draw for variety.
+      if(pages>3&&this.withSongs>0&&this.cacheHits!==before){this.page1.set(year,d);this.pending.push([year,1]);return;}
       this.page1.set(year,null);
     }
     const rs=d.results||[];
@@ -261,7 +266,7 @@ class Explorer{
   }
   async _scan(hit){
       this.scanned++;
-      let rel;try{rel=await this._cached('r:'+hit.id,90,()=>this.api.get('/releases/'+hit.id,1),slimRelease);}catch(e){this.onProgress(this,e);return;}
+      let rel;try{rel=await this._cached('r:'+hit.id,90,()=>this.api.get('/releases/'+hit.id,this.withSongs?1:2),slimRelease);}catch(e){this.onProgress(this,e);return;}
       if(this.stopped)return;
       this.fetched++;
       if(rel.videos&&rel.videos.length)this.state.stats.releasesWithVideos=(this.state.stats.releasesWithVideos||0)+1;
@@ -273,7 +278,7 @@ class Explorer{
         // 3.1.9: until the first song, don't hold the first card behind every oEmbed probe of a release
         // (a release can link 40+ videos, probed 3 at a time). Probes still running at the deadline count
         // as unknown, like a transport failure: kept, and a dead one is skipped by the player as usual.
-        const cap=this.withSongs===0?(this.o.firstCheckMs??700):0,deadline=cap>0?new Promise(r=>setTimeout(()=>r(null),cap)):null;
+        const cap=this.withSongs===0?(this.o.firstCheckMs??350):0,deadline=cap>0?new Promise(r=>setTimeout(()=>r(null),cap)):null;
         const checks=await Promise.all(videos.map(v=>{const id=ytId(v.uri);if(!(id&&v.embed!==false&&!this.state.skipVid?.has(id)))return true;const c=this.o.checkVideo(id);return deadline?Promise.race([c,deadline]):c;}));
         if(this.stopped)return;
         playable={...rel,videos:videos.filter((v,i)=>checks[i]!==false)};
