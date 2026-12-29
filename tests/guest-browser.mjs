@@ -1,4 +1,4 @@
-import {waitForCatalogue} from './stock-browser.js';
+import {assertNoStock} from './stock-browser.js';
 // Real startup/session UI with deterministic endpoints. No real credentials or remote writes.
 import assert from 'node:assert/strict';
 import {mkdir,writeFile,readFile} from 'node:fs/promises';
@@ -93,10 +93,10 @@ try {
       await page.locator('#sessionButton').click();assert.equal(await page.locator('[data-play]').count(),1);assert.equal(t.personalReads.length,0);
       await page.locator('[data-play="0"]').click();await page.locator('#seek').fill('500');
       const track=await page.locator('#track').innerText(),time=await page.locator('#elapsed').innerText();
-      await page.locator('#syncGuest').click();await page.locator('#closeSetup').click();
+      await page.locator('#sessionButton').click();await page.locator('#syncGuest').click();await page.locator('#closeSetup').click();
       assert.equal(await page.locator('#session').isVisible(),true);assert.equal(await page.locator('#track').innerText(),track);assert.equal(await page.locator('#elapsed').innerText(),time);
       await page.screenshot({path:output+'guest-review-mobile.png'});
-      await waitForCatalogue(page);
+      await assertNoStock(page);
       await page.reload();await page.locator('#dock').waitFor({state:'visible'});await page.locator('#sessionButton').click();assert.equal(await page.locator('[data-play]').count(),1);
       await page.locator('#closeSession').click();await page.locator('#chip').click();await page.locator('#y1').fill('2002');await page.locator('#goBtn').click();
       await page.locator('#dock').waitFor({state:'visible'});await page.locator('#sessionButton').click();assert.equal(await page.locator('[data-play]').count(),1);
@@ -113,7 +113,7 @@ try {
       await page.locator('#tok').fill('token-alice');await page.locator('#saveTok').click();await page.locator('#session').waitFor({state:'visible'});
       assert.equal(await page.locator('[data-play]').count(),3);assert.equal(await page.locator('#syncGuest').isVisible(),false);
       assert.deepEqual(t.writes.slice().sort((a,b)=>a.id-b.id),[{method:'PUT',user:'alice',id:1002},{method:'POST',user:'alice',id:11001}]);assert.equal(t.accounts.get('alice').has(11001),true);
-      await waitForCatalogue(page);
+      await assertNoStock(page);
       await page.reload();await page.locator('#sessionButton').click();await page.waitForFunction(()=>document.querySelectorAll('[data-play]').length===3);
       await page.screenshot({path:output+'guest-synced-mobile.png'});
       await page.locator('#closeSession').click();await page.locator('#chip').click();await page.locator('#changeTok').click();await page.locator('#tok').fill('token-bob');await page.locator('#saveTok').click();
@@ -130,7 +130,7 @@ try {
       await likeTwo(page);await connect(page,'token-alice');await page.locator('#session').waitFor({state:'visible'});
       assert.equal(await page.locator('[data-play]').count(),2);assert.equal(await page.locator('#syncGuest').isVisible(),true);
       assert.match(await page.locator('#sessionRows').innerText(),/Not saved/);
-      await waitForCatalogue(page);
+      await assertNoStock(page);
       await page.reload();await page.locator('#sessionButton').click();await page.waitForFunction(()=>document.querySelectorAll('[data-play]').length===2);
       t.fail.clear();await page.locator('#syncGuest').click();await page.locator('#syncGuest').waitFor({state:'hidden'});
       assert.equal(t.writes.filter(w=>w.id===1001).length,1);assert.equal(t.writes.filter(w=>w.id===1002).length,2);assert.ok(t.writes.every(w=>w.method==='PUT'));
@@ -141,9 +141,9 @@ try {
     const t=await setup({dry:true}),{page}=t,prior=[...shared];
     try{
       await likeTwo(page);await connect(page,'token-alice');await page.locator('#session').waitFor({state:'visible'});
-      await page.locator('[data-library="wants"]').click();
+      await page.locator('[data-library="vinyl"]').click();
       assert.equal(await page.locator('#libraryRows .find-row').count(),2);
-      await waitForCatalogue(page);
+      await assertNoStock(page);
       await page.locator('#libraryRows .like').first().click();
       await page.waitForFunction(()=>document.querySelectorAll('#libraryRows .find-row').length===1);
       assert.equal(t.writes.length,0);assert.deepEqual([...shared],prior);

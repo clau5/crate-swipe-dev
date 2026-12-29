@@ -199,6 +199,27 @@ class Discogs{
 
 // Explorer: pulls search pages in random order into a ~300-release candidate buffer, draws releases from it at random,
 // skips masters that already gave songs, fetches releases (cache first), emits songs.
+// Query one value per facet so Mix has a real independent pool for each
+// selection. For a strict crossover, verify the tags on the release itself.
+function facets(opts,name){
+  const values=opts[name+'s']?.length ? opts[name+'s'] : [opts[name]||''];
+  return opts[name+'Mode']==='all' ? values.slice(0,1) : values;
+}
+export function searchLanes(opts){
+  const genres=facets(opts,'genre'),styles=facets(opts,'style');
+  // Rotate both facets before repeating a pairing.
+  return genres.flatMap((_,i)=>styles.map((style,j)=>({genre:genres[(i+j)%genres.length],style})));
+}
+export function strictMatch(opts,release,partial=false){
+  return ['style','genre'].every(k=>{
+    const values=opts[k+'s'];
+    if(opts[k+'Mode']!=='all'||!values||values.length<2)return true;
+    const tags=release[k+'s']||release[k];
+    if(!Array.isArray(tags))return partial;
+    const keys=new Set(tags.map(norm));
+    return values.every(v=>keys.has(norm(v)));
+  });
+}
 class Explorer{
   constructor(api,opts){
     this.api=api;this.o=opts;this.cache=opts.cache||null;this.state={seenVid:new Set(),seenKey:new Set(),skipVid:opts.skipVid||null,stats:{}};
@@ -208,7 +229,14 @@ class Explorer{
     this.onSongs=opts.onSongs||(()=>{});this.onProgress=opts.onProgress||(()=>{});this.maxReleases=opts.maxReleases||Infinity;this.shouldPause=opts.shouldPause||(()=>false);
   }
   qs(year,page){const p=new URLSearchParams({type:'release',format:'Vinyl',per_page:'100',page:String(page)});
-    for(const k of ['genre','style','label','country'])if(this.o[k])p.set(k,this.o[k]);if(year)p.set('year',String(year));return '/database/search?'+p.toString();}
+    for(const k of ['genre','style','label','country']){
+      if(this.o[k+'Mode']==='all' && this.o[k+'s']?.length>1){
+        for(const v of this.o[k+'s'])p.append(k,v);
+      }else if(this.o[k])p.set(k,this.o[k]);
+    }
+    if(year)p.set('year',String(year));
+    return '/database/search?'+p.toString();
+  }
   async _cached(key,ttlDays,fetcher,slim){
     if(this.cache){
       let timer;
@@ -226,7 +254,7 @@ class Explorer{
   async _page(year,page){
     const path=this.qs(year,page);
     const before=this.cacheHits;
-    const d=await this._cached('s:'+path,7,()=>this.api.get(path,1),d=>({pagination:d.pagination,results:(d.results||[]).filter(r=>r.type==='release').map(r=>({id:r.id,type:r.type,master_id:r.master_id,title:r.title,year:r.year,label:r.label,cover_image:r.cover_image,thumb:r.thumb,country:r.country,in_wantlist:r.user_data&&r.user_data.in_wantlist}))}));
+    const d=await this._cached('s2:'+path,7,()=>this.api.get(path,1),d=>({pagination:d.pagination,results:(d.results||[]).filter(r=>r.type==='release').map(r=>({id:r.id,type:r.type,master_id:r.master_id,title:r.title,year:r.year,label:r.label,cover_image:r.cover_image,thumb:r.thumb,genre:r.genre,style:r.style,country:r.country,in_wantlist:r.user_data&&r.user_data.in_wantlist}))}));
     if(page===1&&!this.page1.has(year)){
       const pages=Math.min(d.pagination?d.pagination.pages:1,100); // Discogs search stops at 10,000 results (100 pages x 100)
       this.total+=d.pagination?d.pagination.items:0;
@@ -238,7 +266,7 @@ class Explorer{
     }
     const rs=d.results||[];
     rs.forEach(r=>{if(r.in_wantlist)this.wantIds.add(r.id);});
-    for(const r of rs){if(r.master_id&&this.seenMaster.has(r.master_id)){this.state.stats.sameMaster=(this.state.stats.sameMaster||0)+1;continue;}this.hits.push(r);}
+    for(const r of rs){if(r.master_id&&this.seenMaster.has(r.master_id)){this.state.stats.sameMaster=(this.state.stats.sameMaster||0)+1;continue;}if(strictMatch(this.o,r,true))this.hits.push(r);}
   }
   async _nextHits(){
     if(this.yearsLeft.length&&(!this.pending.length||Math.random()<0.5)){const y=this.yearsLeft.pop();return this._page(y,1);}
@@ -248,8 +276,35 @@ class Explorer{
     this.exhausted=true;
   }
   _use(d){const rs=d.results||[];rs.forEach(r=>{if(r.in_wantlist)this.wantIds.add(r.id);});
-    for(const r of rs){if(r.master_id&&this.seenMaster.has(r.master_id)){this.state.stats.sameMaster=(this.state.stats.sameMaster||0)+1;continue;}this.hits.push(r);}}
+    for(const r of rs){if(r.master_id&&this.seenMaster.has(r.master_id)){this.state.stats.sameMaster=(this.state.stats.sameMaster||0)+1;continue;}if(strictMatch(this.o,r,true))this.hits.push(r);}}
+  async _mix(pairs){
+    const lanes=pairs.map(pair=>new Explorer(this.api,{...this.o,...pair,years:this.o.years,wantIds:this.wantIds}));
+    const tried=new Set();
+    while(lanes.length&&!this.stopped&&this.fetched<this.maxReleases){
+      if(this.shouldPause()){await new Promise(r=>setTimeout(r,400));continue;}
+      const lane=lanes.shift();
+      if(!lane.hits.length && !lane.exhausted){
+        const before=lane.total;
+        try{await lane._nextHits();}
+        catch(e){this.onProgress(this,e);if(e.status===401)break;await new Promise(r=>setTimeout(r,3000));}
+        this.total+=lane.total-before;
+      }
+      if(this.stopped)break;
+      if(!lane.hits.length && lane.exhausted)continue;
+      lanes.push(lane);
+      while(lane.hits.length){
+        const [hit]=lane.hits.splice(Math.floor(Math.random()*lane.hits.length),1);
+        if(tried.has(hit.id)||hit.master_id&&this.seenMaster.has(hit.master_id))continue;
+        tried.add(hit.id);
+        await this._scan(hit);
+        break;
+      }
+    }
+    this.done=true;this.onProgress(this);
+  }
   async run(){
+    const pairs=searchLanes(this.o);
+    if(pairs.length>1)return this._mix(pairs);
     while(!this.stopped){
       if(this.shouldPause()){await new Promise(r=>setTimeout(r,400));continue;}
       if(this.fetched>=this.maxReleases){this.done=true;break;}
@@ -287,6 +342,7 @@ class Explorer{
       let rel;try{rel=await this._cached('r:'+hit.id,90,()=>this.api.get('/releases/'+hit.id,this.withSongs?1:2),slimRelease);}catch(e){this.onProgress(this,e);return;}
       if(this.stopped)return;
       this.fetched++;
+      if(!strictMatch(this.o,rel))return;
       if(rel.videos&&rel.videos.length)this.state.stats.releasesWithVideos=(this.state.stats.releasesWithVideos||0)+1;
       this.releases.set(rel.id,{rel,hit});
       // Check before deduplication: a dead upload must not claim the track's key and hide a working upload.

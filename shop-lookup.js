@@ -35,34 +35,22 @@ export function records(model,items,includeLocal) {
   return [...rows.values()];
 }
 
-export function createLookup(loadRelease,changed) {
+export function createLookup(loadRelease,changed,storage) {
   const details=new Map(), reading=new Map(), cache=new Map();
   let index,pending,failed=false,checkedAt=0;
   const identity=row=>JSON.stringify([row.id,row.title,row.artist,row.catno,row.likes.map(l=>l.line)]);
   const entry=row=>cache.get(identity(row));
-  function stock(){
+  async function stock(force=false){
     if(pending)return pending;
-    if(index){
-      if(Date.now()-checkedAt>3600000)refresh();
-      return Promise.resolve(index);
-    }
+    if(index && !force && Date.now()-checkedAt<3600000)return index;
     failed=false;
-    pending=import('./vinyl.js').then(m=>m.loadIndex()).then(data=>{
-      index=data;
-      refresh();
-      return data;
-    }).catch(()=>{failed=true;}).finally(()=>{pending=null;changed();});
+    pending=(async()=>{
+      index ||= await (await import('./vinyl.js')).loadIndex();
+      await index.refresh();
+      checkedAt=Date.now();
+      return index;
+    })().catch(()=>{failed=true;}).finally(()=>{pending=null;changed();});
     return pending;
-  }
-  async function refresh(){
-    checkedAt=Date.now();
-    const previous=index.date;
-    if(await index.refresh() && index.date!==previous){
-      const rows=[...cache.values()].map(item=>item.row);
-      cache.clear();
-      for(const row of rows)prepare(row);
-      changed();
-    }
   }
   async function read(id) {
     if (details.has(id)) return details.get(id);
@@ -102,7 +90,8 @@ export function createLookup(loadRelease,changed) {
   }
   function offers(row){
     const state=entry(row);
-    if(!index || !state)return [];
+    if(!state)return [];
+    if(state.saved)return state.offers;
     const tracks=state.info?.tracks||[];
     return state.offers.map(o=>{
       const other=details.get(o.release);
@@ -115,24 +104,52 @@ export function createLookup(loadRelease,changed) {
       return o.reasons.some(r=>r.startsWith('Check mix') || r.startsWith('Catalogue') || r==='Same artist and title');
     }).sort(index.compareOffers);
   }
-  async function lookup(row){
-    // A cached release ID or liked track can match while Discogs is unavailable.
+  const jobs=new Map(),restored=new Set();
+  const keyFor=row=>'shop-v3:'+identity(row);
+  async function restore(row){
+    const key=identity(row);
+    if(!storage || restored.has(key) || cache.has(key))return;
+    restored.add(key);
+    const saved=(await storage.get(keyFor(row)))?.v;
+    if(!saved || cache.has(key) || !Array.isArray(saved.offers))return;
+    if(saved.info)details.set(row.id,saved.info);
+    cache.set(key,{...saved,row,saved:true});changed();
+  }
+  async function check(row,force,updateIndex){
+    const key=identity(row);
     const original=read(row.id).catch(()=>{});
+    const old=cache.get(key);
+    if(force||old?.saved){
+      await stock(updateIndex);
+      cache.delete(key);
+    }
     const initial=prepare(row,true);
-    changed();
     await original;
-    if(entry(row)?.info!==details.get(row.id))await prepare(row);
+    if(entry(row)?.info!==details.get(row.id))await prepare(row,true);
     else await initial;
     const candidates=offers(row).filter(o=>o.release && !o.exact && !o.tracks.length);
     for(const id of [...new Set(candidates.map(o=>o.release))].slice(0,3)){
       try{await read(id);}catch{ /* Unverified pressings remain unscored. */ }
     }
-    changed();
+    const state=entry(row);
+    if(state && !state.error){
+      state.time=Date.now();
+      if(storage)storage.put(keyFor(row),{time:state.time,date:state.date,offers:offers(row),info:state.info}).catch(()=>{});
+    }else if(old?.time && state){
+      Object.assign(state,{saved:true,offers:old.offers,date:old.date,time:old.time});
+    }
   }
-  return {read,stock,prepare,lookup,offers,details,reading,
-    ready:row=>!!entry(row) && entry(row).info===details.get(row.id),
-    checking:row=>!!entry(row)?.pending || (!entry(row)&&!!pending),
-    error:row=>!!entry(row)?.error || (failed&&!entry(row)),
+  function lookup(row,force=false,updateIndex=force){
+    const key=identity(row);
+    if(jobs.has(key))return jobs.get(key);
+    const job=check(row,force,updateIndex).finally(()=>{jobs.delete(key);changed();});
+    jobs.set(key,job);changed();return job;
+  }
+  return {read,stock,prepare,lookup,restore,offers,details,reading,
+    ready:row=>!!entry(row)?.time,
+    checking:row=>jobs.has(identity(row))||!!entry(row)?.pending,
+    error:row=>!!entry(row)?.error,
     checked:row=>entry(row)?.date || index?.date,
+    time:row=>entry(row)?.time,
     get date(){return index?.date;},get failed(){return failed;},get loading(){return !!pending&&!index;}};
 }

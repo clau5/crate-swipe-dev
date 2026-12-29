@@ -47,10 +47,7 @@ try {
   await p.locator('#releaseLike').tap();
   await p.waitForFunction(()=>window.crateFixture.model.session.items.length===1);
   assert.match(await p.evaluate(()=>window.crateFixture.api.calls.find(c=>c.method==='PUT').payload.notes),/B1 .*Second thoughts/i);
-  await p.waitForFunction(()=>performance.getEntriesByType('resource').some(e=>e.name.includes('/stock/v2/page-0.json')));
-  const firstLookups=inventory.length;
-  assert.equal(inventory.filter(x=>x.includes('/page-')).length,1);
-  assert.equal(inventory.length,new Set(inventory).size);
+  assert.equal(inventory.length,0);
   await p.locator('#closeRelease').tap();
   console.log('PASS release heart follows the selected track');
   await p.evaluate(()=>document.querySelector('#pA').classList.add('unlock'));
@@ -76,9 +73,18 @@ try {
   }
   console.log('PASS scrubber marker, touch area and progress fill stay aligned from start to finish');
   const session=p.locator('#sessionRows .find-row'),row=p.locator('#libraryRows .find-row');
-  assert.equal(await session.locator('.score').innerText(),'50%');
+  assert.equal(await session.locator('.result').count(),0);
   const cover=await session.locator('.find-art').boundingBox();
-  await session.locator('.result').tap();
+  await p.locator('[data-library="vinyl"]').tap();
+  assert.equal(await p.locator('[data-library]').count(),2);
+  assert.equal(inventory.length,0);
+  await row.locator('.result').tap();
+  await row.locator('.result-footer').waitFor();
+  assert.equal(await row.locator('.score').innerText(),'50%');
+  const firstLookups=inventory.length;
+  assert.equal(inventory.filter(x=>x.includes('/page-')).length,1);
+  assert.equal(inventory.length,new Set(inventory).size);
+  await row.locator('.result').tap();
   const detail=p.locator('dialog.listing[open]');
   await detail.waitFor();
   assert.match(await detail.innerText(),/1 of 2 tracks from Checks And Balances/);
@@ -88,19 +94,14 @@ try {
   await p.keyboard.press('Escape');
   await detail.waitFor({state:'hidden'});
   assert.ok(await p.locator('#session').isVisible());
-  console.log('PASS the first like starts a lookup before opening Session and a different release shows the exact track coverage');
-  for(const name of ['wants','vinyl']){
-    await p.locator('[data-library="'+name+'"]').tap();
-    assert.equal(await row.count(),1);
-    assert.equal(await row.locator('.score').innerText(),'50%');
-    const art=await row.locator('.find-art').boundingBox();
-    assert.deepEqual([art.x,art.width,art.height],[cover.x,cover.width,cover.height]);
-    assert.match(await row.locator('.record-copy').innerText(), name==='wants'?/Checks And Balances[\s\S]*Liked track · Second thoughts/:/Second thoughts[\s\S]*On The Summer EP · 1 of 2 tracks/);
-    await row.locator('.record-copy').tap();
-    await detail.locator('.close').tap();
-  }
+  const art=await row.locator('.find-art').boundingBox();
+  assert.deepEqual([art.x,art.width,art.height],[cover.x,cover.width,cover.height]);
+  assert.match(await row.locator('.record-copy').innerText(),/Checks And Balances[\s\S]*Liked · Second thoughts/);
+  await p.locator('[data-library="session"]').tap();
+  await p.locator('[data-library="vinyl"]').tap();
+  assert.equal(await row.locator('.score').innerText(),'50%');
   assert.equal(inventory.length,firstLookups);
-  console.log('PASS Session, Wantlist and Find vinyl use the same record layout, price and match without repeating the request');
+  console.log('PASS on-demand checks only, shared layout, partial coverage and cached results');
   await p.evaluate(async()=>{
     const {model}=window.crateFixture;
     await model.refresh(async()=>[...model.records.values(),
@@ -108,12 +109,15 @@ try {
       {id:10009,title:'Missing',notes:''}]);
   });
   await p.locator('#scanTracks').tap();
-  await p.waitForFunction(()=>document.querySelector('#scanStatus').textContent.startsWith('2 of 3 checked'));
-  await p.locator('[data-library="wants"]').tap();
+  await p.waitForFunction(()=>document.querySelector('#scanStatus').textContent.includes('3 checked'));
+
   await p.locator('#libraryQuery').fill('tried and true');
   assert.equal(await row.count(),1);
   await row.locator('.cover-button').tap();
   await p.waitForFunction(()=>window.crateFixture.playing.song.trackTitle.toLowerCase()==='second thoughts');
+  await p.locator('#sessionButton').tap();
+  await p.locator('[data-library="vinyl"]').tap();
+  await p.locator('#libraryQuery').fill('tried and true');
   await row.locator('.like').tap();
   await p.waitForFunction(()=>window.crateFixture.model.session.items.length===0);
   assert.equal(await row.count(),0);

@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#000000">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="app-version" content="crate-swipe 3.3.1-dev">
+<meta name="app-version" content="crate-swipe 3.4.0-dev">
 <meta name="description" content="Dig through vinyl. Discover a track, save a record, find your next favourite.">
 <title>Crate Swipe</title>
 <link rel="icon" href="assets/icons/session.svg" type="image/svg+xml">
@@ -14,7 +14,7 @@
 <link rel="preconnect" href="https://www.youtube.com">
 <link rel="preconnect" href="https://api.discogs.com" crossorigin>
 <link rel="preconnect" href="https://i.ytimg.com">
-<link rel="modulepreload" href="shop-lookup.js"><link rel="modulepreload" href="library-view.js"><link rel="modulepreload" href="app.js"><link rel="modulepreload" href="core.js"><link rel="modulepreload" href="share.js"><link rel="modulepreload" href="session.js"><link rel="modulepreload" href="playlist.js"><link rel="modulepreload" href="video-availability.js"><link rel="modulepreload" href="catalogue-client.js"><link rel="modulepreload" href="config.js">
+<link rel="modulepreload" href="shop-lookup.js"><link rel="modulepreload" href="library-view.js"><link rel="modulepreload" href="app.js"><link rel="modulepreload" href="listening.js"><link rel="modulepreload" href="filters.js"><link rel="modulepreload" href="core.js"><link rel="modulepreload" href="share.js"><link rel="modulepreload" href="session.js"><link rel="modulepreload" href="playlist.js"><link rel="modulepreload" href="video-availability.js"><link rel="modulepreload" href="catalogue-client.js"><link rel="modulepreload" href="config.js">
 <link rel="stylesheet" href="styles.css">
 <script>
 // 3.1.8-dev: start the YouTube API in parallel with the app modules (not after them), and never
@@ -31,14 +31,19 @@
 <body>
 <div id="backdrop" aria-hidden="true"></div>
 <main id="feed" aria-label="Vinyl discovery feed"></main>
+<main id="review" tabindex="-1" aria-label="Listening queue" hidden></main>
 <div id="empty"><div class="spin" id="spin"></div><p id="emptyMsg">Loading…</p><button class="pill" id="emptyAction" hidden>Choose genre & year</button></div>
-<header id="bar"><button id="chip" aria-label="Change discovery filters">Loading…</button><button id="sessionButton" class="circle" aria-label="Open this session"><img src="assets/icons/session.svg" width="24" height="24" alt=""></button></header>
+<header id="bar"><button id="returnDig" hidden>Back to discovery</button><button id="chip" aria-label="Change discovery filters">Loading…</button><button id="sessionButton" class="circle" aria-label="Open this session"><img src="assets/icons/session.svg" width="24" height="24" alt=""></button></header>
 <div id="status" role="status" aria-live="polite"></div>
 <div id="pA"><div id="yt0"></div><div class="shield"></div></div>
 <div id="paused" aria-hidden="true">Ⅱ</div>
 <button id="sound" hidden>Tap to turn sound on</button><div id="hint" hidden>Tap the cover once to allow sound on this device</div>
 <footer id="dock" hidden aria-label="Now playing">
-  <div class="identity"><div class="titles"><div class="artist" id="artist"></div><div class="track" id="track"></div></div><div class="actions"><button class="like" id="panelPlay" aria-label="Play with sound">▶</button><button class="like" id="share" aria-label="Share this track"><img src="assets/icons/share.svg" width="24" height="24" alt=""></button><button class="like" id="heart" aria-label="Add record to wantlist" aria-pressed="false"><img src="assets/icons/heart-outline.svg" width="24" height="24" alt=""></button></div></div>
+  <div class="cut-nav" hidden>
+    <div id="dots" aria-hidden="true"></div>
+    <div class="cut-step"><button id="previousCut" aria-label="Previous track on this record">‹</button><button id="activity" aria-live="polite"></button><button id="nextCut" aria-label="Next track on this record">›</button></div>
+  </div>
+  <div class="identity"><div class="titles"><div class="artist" id="artist"></div><div class="track" id="track"></div></div><div class="actions"><span id="position"></span><button class="like" id="panelPlay" aria-label="Play with sound">▶</button><button class="like" id="share" aria-label="Share this track"><img src="assets/icons/share.svg" width="24" height="24" alt=""></button><button class="like" id="heart" aria-label="Add record to wantlist" aria-pressed="false"><img src="assets/icons/heart-outline.svg" width="24" height="24" alt=""></button></div></div>
   <div class="progress"><div class="seek-track"><div id="seekFill" aria-hidden="true"><span id="seekDot"></span></div><input id="seek" disabled type="range" min="0" max="1000" value="0" aria-label="Seek in track"></div><div class="times"><span id="elapsed">0:00</span><span id="duration">0:00</span></div></div>
   <a class="youtube" id="youtube" target="_blank" rel="noopener noreferrer"><img src="assets/icons/play.svg" width="14" height="14" alt=""><span id="videoTitle"></span></a>
   <p id="matchWarning" class="small" hidden></p>
@@ -54,25 +59,30 @@
 </dialog>
 <dialog class="sheet" id="pick" aria-label="Discovery filters">
   <div class="sheet-heading"><div><p class="eyebrow">YOUR NEXT DISCOVERY</p><h2>What to dig</h2></div><button class="close" id="closePick" aria-label="Close filters">×</button></div>
-  <label for="genre">Genre</label>
-  <select id="genre"><option value="">Any genre</option></select>
-  <label for="style">Style (pick or type)</label>
-  <input id="style" list="styles" placeholder="e.g. Techno, Deep House, Electro" autocapitalize="words">
+  <div class="filter-heading"><label for="genre">Genres</label><button id="clearFilters">Clear all</button></div>
+  <div class="choices"><div id="genreChips" class="tokens"></div><select id="genre"><option value="">Any genre</option></select></div>
+  <div class="facet" id="genreMode" hidden><div class="library-tabs" role="group" aria-label="Combine genres"><button value="mix">Mix</button><button value="all">All selected</button></div><p class="small"></p></div>
+  <label for="style">Styles</label>
+  <div id="styleChips" class="tokens"></div>
+  <div class="choices"><input id="style" list="styles" placeholder="Pick or type a style" autocomplete="off" autocapitalize="words"><button id="addStyle" class="circle" aria-label="Add style">+</button></div>
   <datalist id="styles"></datalist>
+  <div class="facet" id="styleMode" hidden><div class="library-tabs" role="group" aria-label="Combine styles"><button value="mix">Mix</button><button value="all">All selected</button></div><p class="small"></p></div>
+  <div id="labelField"><label for="label">Label</label><input id="label" placeholder="Search record labels" aria-controls="labelResults" aria-expanded="false" autocomplete="off"><div id="labelResults" hidden></div></div>
   <div class="row"><div><label for="y1">Year from</label><input id="y1" type="number" inputmode="numeric" placeholder="1995"></div><div><label for="y2">Year to (optional)</label><input id="y2" type="number" inputmode="numeric" placeholder=""></div></div>
-  <div class="row"><div><label for="label">Label (optional)</label><input id="label" placeholder="e.g. Tresor"></div><div><label for="country">Country (optional)</label><input id="country" list="countries" placeholder="e.g. Germany"></div></div>
+  <div><label for="country">Country (optional)</label><input id="country" list="countries" placeholder="Any country"></div>
   <datalist id="countries"><option value="Germany"><option value="UK"><option value="US"><option value="Netherlands"><option value="Belgium"><option value="France"><option value="Italy"><option value="Spain"><option value="Sweden"><option value="Japan"><option value="Canada"><option value="Europe"></datalist>
-  <label for="startAt">Skip intro: start each song at</label>
+  <details id="prefs"><summary>Playback settings</summary><label for="startAt">Start each song at</label>
   <select id="startAt"><option value="0">0:00 (beginning)</option><option value="30">0:30</option><option value="60">1:00</option><option value="90">1:30</option></select>
   <label><input type="checkbox" id="hideSeen" checked style="width:auto"> Don't repeat songs I've already seen (any session)</label>
   <label><input type="checkbox" id="autoNext" checked style="width:auto"> Go to the next song when one ends</label>
   <label for="playMode">Listening mode</label>
-  <select id="playMode"><option value="explore">Explore · instant swipes (auto-next while the screen is on)</option><option value="run">Run · keeps playing the next songs with the phone locked</option></select>
+  <select id="playMode"><option value="explore">Explore · instant swipes (auto-next while the screen is on)</option><option value="run">Run · queue upcoming tracks</option></select>
+  </details>
   <button class="go" id="goBtn">Dig</button>
   <div class="row" style="margin-top:14px"><button class="pill" id="resetSeen">Reset seen songs</button><button class="pill" id="changeTok">Change token</button></div>
-  <p class="small">Only YouTube videos linked on Discogs releases are used. Vinyl only. Swipe up/down to listen. Tap the heart to save a find to your guest session, or directly to your wantlist when connected. Tap share to send someone the song you're hearing. Keys: Space pause · L like · E explore · M mute.</p>
+  <p class="small">Only YouTube videos linked on Discogs releases are used. Vinyl only. Swipe up for another record or sideways for another track. Tap the heart to save a find to your guest session, or directly to your wantlist when connected. Tap share to send someone the song you're hearing. Keys: Space pause · L like · E explore · M mute.</p>
   <p class="small" id="seenCount"></p>
-  <p class="small">Version 3.3.1-dev</p>
+  <p class="small">Version 3.4.0-dev</p>
   <details><summary>Listening stats</summary><div class="stats" id="stats"></div><button class="pill" id="resetStats">Reset stats</button></details>
 
 </dialog>
@@ -80,13 +90,12 @@
   <div class="sheet-heading"><div><p class="eyebrow" id="sessionKicker">THE RECORDS YOU FOUND</p><h2 id="sessionTitle">This session</h2></div><button class="close" id="closeSession" aria-label="Close this session">×</button></div>
   <div class="library-tabs" role="group" aria-label="Saved records">
     <button data-library="session" aria-pressed="true">Session</button>
-    <button data-library="wants" aria-pressed="false">Wantlist</button>
-    <button data-library="vinyl" aria-pressed="false">Find vinyl</button>
+    <button data-library="vinyl" aria-pressed="false">Shop locally</button>
   </div>
   <div id="libraryBody" hidden>
     <div class="library-summary"><p id="libraryIntro" class="intro" role="status"></p>
     <div id="scanControls" hidden>
-      <button id="scanTracks">Scan all tracks</button>
+      <button id="scanTracks">Check all once</button>
     </div>
     </div>
     <p class="small" id="scanStatus" hidden></p>
@@ -95,10 +104,12 @@
   </div>
   <div id="sessionBody">
   <p class="intro" id="sessionSummary">A few good finds, all in one place.</p>
+  <button class="go" id="playSession" hidden>Play session</button>
+  <div id="sessionRows"></div>
+  <details id="history"><summary>Recently played</summary><div id="recentRows"></div></details>
   <p class="small" id="sessionConnection"></p><p class="small" id="sessionCopy"></p>
   <button class="go" id="syncGuest" hidden>Save to my Discogs</button>
   <p class="notice" id="sessionError" role="alert" hidden></p><button class="pill" id="retryWants" hidden>Retry wantlist</button>
-  <div id="sessionRows"></div>
   <div class="session-reset"><button class="pill" id="newSession">Start new session</button><p class="small">Clears this view. Your Discogs wantlist stays as it is.</p></div>
   </div>
 </dialog>

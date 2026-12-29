@@ -26,17 +26,17 @@ For a deterministic, credential-free local demo, open [the local demo](http://12
 
 ## How it works
 
-- Choose a genre/style, year range, label or country. Only vinyl releases and videos already linked on Discogs are included.
-- Swipe vertically or use ↑/↓. Tap artwork to pause/play; the first tap enables sound. Scrub to seek.
+- Add genres and styles using the pickers. Mix rotates through selected values. All selected requires every selected tag in that group. Year, country and label still apply. The label picker shows recent entries and Discogs suggestions, with free text available.
+- Swipe vertically for another record. Swipe sideways across the cover to cycle through playable tracks in tracklist order. Tap the count for the full release. Tap the cover to pause or play and use the slider to seek.
 - As a guest, hearts save individual finds on this browser. Shared-account copies are best effort; removing a guest find never removes a shared want.
 - Add your own token from **This session** to merge your guest finds into your own wantlist. Failed saves stay available for retry.
-- Open the stacked records button for **Session**, **Wantlist** and **Find vinyl**. The first tab replays the tracks you liked. The second shows all releases from your connected Discogs account.
+- Open the stack for **Session** and **Shop locally**. Play the session or start at a track. A vertical swipe follows your likes, a sideways swipe previews the record. Back to discovery restores the previous feed and time. Recently played keeps the last 20 distinct tracks in this browser.
 - Each heart saves one track. Discogs stores one want per release, so Crate adds a line such as `Crate Swipe ♥ B1 · Geoff White · Second thoughts` to its notes. An uncertain match uses the video title. If a pressing of the same master is already wanted, Crate uses that entry.
 - Unliking a track removes its line. Crate only removes a release it added when it can verify the marker and there are no other likes, notes or rating. Existing wants stay in place. Earlier record-only likes cannot identify the original track.
-- A successful like starts a background shop check. All three tabs use the same compact row. Tap the cover to listen or the shop badge to see the listing, track breakdown, price, date and seller link. **Wantlist** groups likes by record. **Find vinyl** puts confirmed liked tracks first.
+- **Shop locally** combines likes with the connected Discogs wantlist and groups them by record. Tap **Find vinyl** to check one record. Open a result to inspect the tracks, price, snapshot date and shop link.
 - A matching Discogs release ID scores 100%. Other pressings earn the percentage of original track positions matched by artist and track version. Two tracks from a ten-track source give 20%, even if the shop's album has extra tracks. A remix or missing tracklist can leave a lead unverified. A track missing from a shop's preview list may still be on the record.
-- **Scan all tracks** looks up older wantlist records. Leave the tab to pause and use **Scan remaining** to resume. Direct links are available even if the shop check fails. Confirm availability, vinyl format and pickup with the seller.
-- Session replay has its own playback position/order. Closing it returns to the discovery track and position you left.
+- **Check all once** checks the list one record at a time. Pause checks to stop after the current record. Closing the sheet also pauses. The app keeps dated results on the device until refreshed, subject to browser storage. Confirm pickup with the shop.
+- For iPhone Voice Control, the playback heart is named **Like track** or **Unlike track**. Headphone commands retain their standard meanings where supported. Playback depends on the foreground YouTube player.
 - Tap the release metadata to see its tracklist and Discogs link.
 - **Start new session** clears the local discoveries view only. Filters and reloads do not clear it, and your remote wantlist is unaffected.
 - Keyboard: Space pause/play, L toggle the current track, E release details, M mute. Escape closes a panel; Tab stays inside it.
@@ -45,11 +45,11 @@ For a deterministic, credential-free local demo, open [the local demo](http://12
 
 Crate saves up to eight unplayed tracks as the queue fills. Reopening with the same filters can restore those cards for up to 90 days. If there are no unplayed cards left, reopening resumes the last available track. Changing filters starts a fresh dig. Playback still needs YouTube. On a fresh search, the first cache read has an 80 ms budget and video metadata can hold the first card for at most 110 ms.
 
-Stock loads after a like or when checking saved records. Matching runs in the browser. The app uses Dancing Vinyl's online catalogue and Discogs listings from NUT Records, Rhythm Control, Bite It, Daily Records, Pentagram and Ultra-Local. Discogs offers start with release IDs and metadata. To compare alternate editions, a lookup can fetch up to three candidate Discogs tracklists. A compilation needs track credits or another link to the original release to be discoverable.
+Stock loads only on an explicit shop check. Matching runs in the browser. The app uses Dancing Vinyl's online catalogue and Discogs listings from NUT Records, Rhythm Control, Bite It, Daily Records, Pentagram and Ultra-Local. Discogs offers start with release IDs and metadata. To compare alternate editions, a lookup can fetch up to three candidate Discogs tracklists. A compilation needs track credits or another link to the original release to be discoverable.
 
-Playback startup makes zero shop requests. A like checks a small directory in `stock/v2/` and requests only the pages that can contain a match. The browser shares those requests across tabs. All candidate listings are validated by the matcher. The wantlist defers checks for rows below the fold. Opening **Find vinyl** searches the complete list of wanted records. An unavailable page can be retried without losing unrelated results.
+Opening the app, liking a track, replaying tracks and opening either tab make zero shop requests. A check loads the small directory in `stock/v2/` and only relevant pages. A failed check can be retried per record.
 
-The local preview files use same-origin credentials so private previews can authenticate. On later dates a background check looks for newer public metadata on `stock-snapshots` without cookies. It runs at most hourly per open tab and reverts to the packaged copy if needed. No personal token, notes or search terms go to the publisher. The listing date shows when the data was collected.
+Private previews authenticate inventory requests with same-origin cookies. On a user-initiated check, the matcher tries a newer public snapshot if needed and falls back to the packaged one. No personal token, notes or search terms go to the publisher. The listing date shows when the data was collected.
 
 The daily workflow in `.github/workflows/stock.yml` takes effect on the default branch. It uses the existing public catalogue account to read seller inventories. After validating all seven sources it publishes only the generated JSON pages and directory to a separate branch. A failed refresh leaves the previous publication in place.
 

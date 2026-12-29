@@ -1,13 +1,13 @@
 {
   "name": "crate-swipe",
-  "version": "3.3.1-dev",
+  "version": "3.4.0-dev",
   "private": true,
   "type": "module",
   "scripts": {
     "start": "node scripts/serve.mjs",
     "stock:build": "node scripts/route-stock.mjs",
     "test": "node --test tests/*.test.js",
-    "check": "node --check app.js && node --check core.js && node --check library-view.js && node --check shop-lookup.js && node --check vinyl.js && node --check session.js && node --check video-availability.js && node --check catalogue-client.js && node --check config.js && node --check playlist.js && node --check share.js && node --check scripts/serve.mjs",
+    "check": "node --check listening.js && node --check filters.js && node --check app.js && node --check core.js && node --check library-view.js && node --check shop-lookup.js && node --check vinyl.js && node --check session.js && node --check video-availability.js && node --check catalogue-client.js && node --check config.js && node --check playlist.js && node --check share.js && node --check scripts/serve.mjs",
     "test:browser": "node tests/browser.mjs && node tests/guest-browser.mjs && node tests/revision.mjs"
   },
   "engines": {"node": ">=20"},
