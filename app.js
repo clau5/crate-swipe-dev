@@ -1,4 +1,4 @@
-import {releaseRows,recentWith,nextSlot,installSwipes} from './listening.js';
+import {releaseRows,recentWith,nextSlot,installSwipes,turnRecord} from './listening.js';
 import {setupFilters} from './filters.js';
 import {setupLibrary} from './library-view.js';
 import {Explorer, searchLanes, Discogs, primaryPick, chooseNext, adaptiveGap, poolVariety, artistString, slimRelease} from './core.js';
@@ -455,6 +455,7 @@ function shareMissing() {
 function makeCard(song,lazy) {
   const el = document.createElement('section'); el.className = 'card'; el.setAttribute('aria-label',song.trackTitle || song.videoTitle);
   el.innerHTML = `<div class="composition"><button class="release-meta" aria-label="Explore ${esc(song.releaseTitle)}"><b>${esc(song.releaseTitle)}</b><span>${esc([song.label,song.year,song.country].filter(Boolean).join(' · '))}</span></button><div class="cover-stage"><div class="art">${artHTML(song,lazy?'lazy':'eager')}</div></div></div>`;
+  el.dataset.release=song.releaseId;el.dataset.video=song.vid;
   wireArt(el.querySelector('.art'));
   el.querySelector('.release-meta').onclick = event => { event.stopPropagation(); openRelease(playing.song||song); };
   let lastTap = 0, tapTimer;
@@ -478,6 +479,8 @@ function addCard(song){
 const observer = new IntersectionObserver(entries => {
   if (currentModal || reviewOpen) return;
   for (const e of entries) if (e.intersectionRatio > .7) {
+    // A second swipe can land before the first scroll notification arrives.
+    if (Math.abs(e.target.offsetTop-$('#feed').scrollTop) > $('#feed').clientHeight*.3) continue;
     // First swipe down from the shared track opens Filters; card 0 keeps playing meanwhile.
     if (e.target === gate) { if (shareGate) openPick(); continue; }
     const i = cards.findIndex(c=>c.el===e.target); if (i >= 0 && i !== active) activate(i);
@@ -545,7 +548,12 @@ $('#returnDig').onclick=exitReview;
 function renderReview(song){
   const root=$('#review');
   if(!reviewOpen || playing.source==='release')return;
-  root.replaceChildren(makeCard(song,false));
+  // Keep the sleeve mounted while sampling other cuts on this record.
+  const card=root.firstElementChild;
+  if(card?.dataset.release===String(song.releaseId)){
+    card.dataset.video=song.vid;
+    card.setAttribute('aria-label',song.trackTitle||song.videoTitle);
+  }else root.replaceChildren(makeCard(song,false));
 }
 function moveReview(dir){
   if(!reviewOpen || (currentModal && currentModal.id!=='session'))return;
@@ -563,11 +571,16 @@ function blocked(vid){
   const v=videoAvailability.cache.get(vid);
   return deadIds.has(vid)||v?.available===false&&v.expires>Date.now();
 }
+function activeCard(){
+  if(currentModal)return null;
+  return reviewOpen?$('#review').firstElementChild:cards[active]?.el;
+}
 function renderCuts(){
   const {song,source,list,index}=playing;
   $('.cut-nav').hidden=!!currentModal||!song;
   if(!song)return;
   const count=currentCuts.length, i=currentCuts.findIndex(s=>s.vid===song.vid);
+  activeCard()?.classList.toggle('multi-cut',count>1);
   const queue=source==='session'?'Session':source==='history'?'Recently played':'Digging';
   const anchor=list[index], preview=anchor && anchor.vid!==song.vid;
   const liked=source==='session'?new Set(reviewItems().map(trackKey)):null;
@@ -585,7 +598,14 @@ function renderCuts(){
   }
 }
 function refreshCuts(){
-  const song=playing.song,id=++cutGeneration;
+  const song=playing.song;
+  // Rapid swipes reuse this release's matches and outstanding probes.
+  if(song && currentCuts.length>1 && currentCuts.some(s=>s.releaseId===song.releaseId && s.vid===song.vid)){
+    currentCuts=currentCuts.filter(s=>!blocked(s.vid));
+    renderCuts();
+    return;
+  }
+  const id=++cutGeneration;
   currentCuts=[];renderCuts();
   if(!song)return;
   const update=rel=>{
@@ -603,28 +623,78 @@ function refreshCuts(){
     }
   }).catch(()=>{if(id===cutGeneration){currentCuts=[song];renderCuts();}});
 }
-function switchCut(song){
+function switchCut(song,dir=1){
   if(!song||currentModal)return;
   if(playing.source==='feed'){
     if(!cards[active])return;
     cards[active].song=song;
+    cards[active].el.dataset.video=song.vid;
     cards[active].el.setAttribute('aria-label',song.trackTitle||song.videoTitle);
     activate(active);
   }else play(song,playing.source,playing.list,playing.index);
-  playing.sideways=true;
+  playing.sideways=dir;
+  turnRecord(activeCard(),dir);
+  if(!matchMedia('(prefers-reduced-motion: reduce)').matches)
+    $('#track').animate([{opacity:.4,translate:dir*10+'px 0'},{opacity:1,translate:'0 0'}],{duration:190,easing:'ease-out'});
 }
 function stepCut(dir){
   if(!playing.song||currentModal)return;
   const cuts=currentCuts.filter(s=>!blocked(s.vid));
   if(cuts.length<2)return notify(!currentCuts.length?'Checking tracks…':'Only one playable track on this record.',2000);
   const i=cuts.findIndex(s=>s.vid===playing.song.vid);
-  switchCut(cuts[(i+dir+cuts.length)%cuts.length]);
+  switchCut(cuts[(i+dir+cuts.length)%cuts.length],dir);
 }
 $('#activity').onclick=()=>openRelease(playing.song);
 $('#previousCut').onclick=()=>stepCut(-1);
 $('#nextCut').onclick=()=>stepCut(1);
-installSwipes($('#feed'),{horizontal:stepCut});
-installSwipes($('#review'),{horizontal:stepCut,vertical:moveReview});
+// Only a locked vertical gesture may move the feed. Shift the visible
+// compositions during the drag, keeping scroll snap and the observer still.
+// Commit a single page on release, then ease out the remaining distance.
+function beginVertical(card){
+  const review=reviewOpen, index=active, height=card.offsetHeight;
+  const before=review?null:cards[index-1]?.el;
+  const after=review?null:cards[index+1]?.el;
+  const faces=[before,card,after].map(el=>el?.querySelector('.composition')).filter(Boolean);
+  for(const face of faces){
+    for(const animation of face.getAnimations())if(animation.id==='slide')animation.cancel();
+  }
+  let dy=0;
+  function settle(face,from){
+    if(!from || !face || matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+    const slide=face.animate([{translate:'0 '+from+'px'},{translate:'0 0'}],
+      {id:'slide',duration:Math.abs(from)<80?145:235,easing:'cubic-bezier(.2,.7,.25,1)'});
+    slide.onfinish=()=>{if(face.parentElement===activeCard())syncGeometry();};
+  }
+  return {
+    move(delta){
+      const edge=!review && !(delta<0?after:before);
+      dy=review||edge?80*Math.tanh(delta/135):Math.max(-height,Math.min(height,delta));
+      for(const face of faces)face.style.translate='0 '+dy+'px';
+    },
+    end(dir){
+      for(const face of faces)face.style.removeProperty('translate');
+      if(activeCard()!==card)return;
+      if(review){
+        if(dir)moveReview(dir);
+        const next=activeCard();
+        settle(next?.querySelector('.composition'),next===card?dy:dir*70);
+        return;
+      }
+      const target=dir>0?after:before;
+      if(dir && target && cards[index+dir]?.el===target){
+        $('#feed').scrollTop=target.offsetTop;
+        activate(index+dir);
+        settle(target.querySelector('.composition'),dy+dir*height);
+        settle(card.querySelector('.composition'),dy+dir*height);
+      }else{
+        for(const face of faces)settle(face,dy);
+        if(dir)go(dir);
+      }
+    }
+  };
+}
+for(const root of [$('#feed'),$('#review')])
+  installSwipes(root,{horizontal:stepCut,beginVertical,getCard:activeCard});
 
 function renderHistory(){
   const root=$('#recentRows');root.replaceChildren();
@@ -798,7 +868,7 @@ function onError(k, event) {
   if(playing.song?.vid===vid && !currentModal && !shareGate && playing.sideways){
     const alternative=currentCuts.find(s=>!blocked(s.vid));
     if(alternative && (playing.source==='feed'||playing.list[playing.index]?.vid!==vid)){
-      switchCut(alternative);notify('Video unavailable. Playing another track on this record.',2800);return;
+      switchCut(alternative,-playing.sideways);notify('Video unavailable. Playing another track on this record.',2800);return;
     }
   }
   const failedFeed = playing.source === 'feed' && playing.song?.vid === vid;
@@ -988,7 +1058,10 @@ function reviewItems() {
   return [...new Map([...guestSession.unsaved(model.username),...model.session.items].map(s=>[trackKey(s),s])).values()];
 }
 function syncGeometry() {
-  const rect = !currentModal && (reviewOpen?$('#review .art'):cards[active]?.el.querySelector('.art'))?.getBoundingClientRect();
+  // Measure the resting position so a moving cover can't displace the glow or sound button.
+  const face=activeCard()?.querySelector('.composition');
+  if(face?.style.translate || face?.getAnimations().some(a=>a.id==='slide'))return;
+  const rect=face?.querySelector('.art')?.getBoundingClientRect();
   const size = rect ? rect.width : Math.min(240,innerWidth-56);
   const center = rect ? rect.y+rect.height/2 : innerHeight*.42;
   document.documentElement.style.setProperty('--player-center-y',center+'px');

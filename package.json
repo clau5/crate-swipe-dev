@@ -1,6 +1,6 @@
 {
   "name": "crate-swipe",
-  "version": "3.4.0-dev",
+  "version": "3.4.1-dev",
   "private": true,
   "type": "module",
   "scripts": {

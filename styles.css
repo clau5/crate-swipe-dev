@@ -1141,9 +1141,25 @@ body.overlay .actions {margin-right:0}
 
 .search-more summary {min-height:44px;line-height:44px;font-size:12px;color:#b8b8ba;cursor:pointer}
 
-/* Keep the browser's vertical scroll and the range input's own drag. */
-#feed .card {touch-action:pan-y pinch-zoom}
-#review {position:fixed;inset:0;z-index:3;touch-action:pinch-zoom;outline:none}
+/* Route one-finger drags through a single axis lock. Wheel scrolling,
+   pinch zoom, the seek control and scrollable sheets keep their own input. */
+#feed .card:not(.gate),#review {touch-action:none;touch-action:pinch-zoom}
+#review {position:fixed;inset:0;z-index:3;outline:none;overflow:hidden}
+
+/* The fixed circular mask stays aligned with the tap target as the label turns. */
+.cover-stage .art>img {transform:rotate(calc(var(--cut-turn,0deg) + var(--cut-pull,0deg))) scale(1.05)}
+.multi-cut .cover-stage .art::after {
+  content:"";
+  position:absolute;
+  inset:0;
+  background:radial-gradient(circle at 50% 11px,#fff 2.8px,#0007 3.4px,transparent 4.6px);
+  transform:rotate(calc(var(--cut-turn,0deg) + var(--cut-pull,0deg)));
+  pointer-events:none
+}
+@media (prefers-reduced-motion:no-preference) {
+  .cover-stage .art>img,.cover-stage .art::after {transition:transform 270ms cubic-bezier(.2,.77,.24,1)}
+  .turning .cover-stage .art>img,.turning .cover-stage .art::after {transition-duration:45ms}
+}
 #review:not([hidden]) ~ #empty {visibility:hidden}
 #returnDig {height:44px;background:var(--surface);text-align:left;padding:0 18px;font-size:14px;flex:1;border-radius:26px;color:var(--mut);font-weight:500}
 .cut-nav {margin:0 auto 18px;text-align:center}
@@ -1155,7 +1171,7 @@ body.overlay .actions {margin-right:0}
 body.overlay #position,body.overlay .cut-nav {display:none}
 #dots {display:flex;min-height:12px;gap:7px;align-items:center;justify-content:center}
 #dots span {width:6px;height:6px;border-radius:50%;background:#ffffff55}
-#dots .selected {background:white;width:7px;height:7px}
+#dots .selected {background:white;width:15px;height:6px;border-radius:6px}
 #sound {top:calc(var(--player-center-y) + var(--player-art-size)/2 - 48px)}
 #hint {top:calc(var(--player-center-y) + var(--player-art-size)/2 - 25px)}
 #status button {pointer-events:auto;background:none;font-weight:600;color:#bce6ce;margin:-6px -4px -6px 6px;min-height:38px}

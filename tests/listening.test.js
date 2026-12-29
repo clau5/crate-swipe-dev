@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {releaseRows,nextSlot,swipeAxis,recentWith} from '../listening.js';
+import {releaseRows,nextSlot,swipeAxis,swipeStep,recentWith} from '../listening.js';
 import {songs,releases} from './fixture.js';
 import {Explorer,searchLanes,strictMatch} from '../core.js';
 import {createLookup,songRecord} from '../shop-lookup.js';
@@ -25,6 +25,23 @@ test('direction locks and queue moves from anchor even after unlike',()=>{
   assert.equal(swipeAxis(12,13),'');assert.equal(swipeAxis(6,0),'');
   assert.equal(nextSlot(songs,0,1,s=>s===b),1);
   assert.equal(nextSlot(songs,3,-1,s=>s===a),0);
+});
+test('short flicks advance once, slow drags need more travel and diagonals wait',()=>{
+  assert.equal(swipeAxis(-8,2),'x');
+  assert.equal(swipeAxis(4,-8),'y');
+  assert.equal(swipeAxis(63,-60),'');
+  assert.equal(swipeStep('',63,-60,90),0);
+  for(const sign of [-1,1]){
+    assert.equal(swipeStep('x',sign*11,0,100),0);
+    assert.equal(swipeStep('x',sign*12,0,100),-sign);
+    assert.equal(swipeStep('x',sign*17,0,300),0);
+    assert.equal(swipeStep('x',sign*18,sign*200,300),-sign);
+    assert.equal(swipeStep('x',sign*300,0,150),-sign);
+    assert.equal(swipeStep('y',sign*160,sign*29,100),0);
+    assert.equal(swipeStep('y',sign*160,sign*30,100),-sign);
+    assert.equal(swipeStep('y',sign*160,sign*41,300),0);
+    assert.equal(swipeStep('y',sign*160,sign*42,300),-sign);
+  }
 });
 test('strict filters keep crossovers, mixing combines all pairings',()=>{
   const o={genres:['Electronic','Jazz'],styles:['Experimental','Tech House']};

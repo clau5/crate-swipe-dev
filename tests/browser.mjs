@@ -26,6 +26,32 @@ async function check(name,fn){await fn();results.push(name);console.log('PASS '+
 async function open(query='fixture=1') {await page.goto(base+'/?'+query);await page.waitForFunction(()=>!!window.crateFixture?.playing.song);await page.evaluate(()=>document.fonts.ready);}
 async function calls(){return page.evaluate(()=>window.crateFixture.api.calls.filter(c=>c.method!=='GET'));}
 try {
+  await check('short sideways drags turn the same record, vertical drags only change releases',async()=>{
+    await open();
+    await page.waitForFunction(()=>!document.querySelector('#nextCut').disabled);
+    const swipe=(points,end='pointerup')=>page.evaluate(({points,end})=>{
+      const feed=document.querySelector('#feed'), fx=window.crateFixture;
+      const card=()=>feed.children[fx.active];
+      const art=card().querySelector('.art');
+      const send=(type,[x,y])=>art.dispatchEvent(new PointerEvent(type,{bubbles:true,
+        pointerType:'touch',pointerId:8,isPrimary:true,clientX:180+x,clientY:360+y}));
+      send('pointerdown',[0,0]);
+      for(const delta of points)send('pointermove',delta);
+      send(end,points.at(-1));
+      return [fx.active,fx.playing.song.position,Math.round(feed.scrollTop/feed.clientHeight),
+        parseFloat(card().style.getPropertyValue('--cut-turn'))||0,card().contains(art)];
+    },{points,end});
+    const start=[0,'A1',0,0,true];
+    assert.deepEqual(await swipe([[10,10],[66,67]]),start);
+    assert.deepEqual(await swipe([[-9,1],[-29,-105]],'pointercancel'),start);
+    assert.deepEqual(await swipe([[-10,1],[-18,-185]]),[0,'B1',0,30,true]);
+    assert.deepEqual(await swipe([[9,0],[20,3]]),start);
+    assert.deepEqual(await swipe([[1,-12],[100,-64]],'pointercancel'),start);
+    assert.deepEqual(await swipe([[1,-12],[133,-51]]),[1,'A1',1,0,false]);
+    assert.deepEqual(await swipe([[1,15],[-150,50]]),[0,'A1',0,0,false]);
+    await page.waitForFunction(()=>!document.querySelector('#nextCut').disabled);
+    assert.deepEqual(await swipe([[-21,1],[-170,4]]),[0,'B1',0,30,true]);
+  });
   await check('unavailable videos are filtered before their cards enter the feed',async()=>{
     await open('fixture=1&unavailable=aaaaaaaaaaa,bbbbbbbbbbb');
     assert.equal(await page.locator('.card').count(),2);
