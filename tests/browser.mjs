@@ -1,3 +1,4 @@
+import {waitForCatalogue} from './stock-browser.js';
 // End-to-end checks against the localhost fixture only. No real credentials or remote writes.
 import assert from 'node:assert/strict';
 import {mkdir, writeFile} from 'node:fs/promises';
@@ -321,12 +322,14 @@ try {
     await open('fixture=1&fail=add');await page.locator('#heart').click();await page.waitForFunction(()=>!!window.crateFixture.model.error);
     assert.equal(await page.locator('#heart').getAttribute('aria-pressed'),'false');assert.equal(await page.evaluate(()=>window.crateFixture.model.session.items.length),0);
     await page.locator('#heart').click();await page.waitForFunction(()=>window.crateFixture.model.session.items.length===1);
+    await waitForCatalogue(page);
     await open('fixture=1&fail=remove');await page.locator('#sessionButton').click();await page.locator('[data-remove="0"]').click();await page.waitForFunction(()=>!!window.crateFixture.model.error);
     assert.equal(await page.locator('[data-remove]').count(),1);await page.locator('[data-remove="0"]').click();await page.waitForFunction(()=>window.crateFixture.model.session.items.length===0);
     assert.equal(await page.locator('[data-remove]').count(),0);await page.locator('#closeSession').click();
   });
   await check('failed wantlist refresh preserves session and can recover',async()=>{
     await page.locator('#heart').click();await page.waitForFunction(()=>window.crateFixture.model.session.items.length===1);
+    await waitForCatalogue(page);
     await open('fixture=1&fail=refresh');await page.locator('#sessionButton').click();assert.equal(await page.locator('[data-play]').count(),1);
     assert.equal(await page.locator('[data-remove]').isDisabled(),true);await page.locator('#retryWants').click();await page.waitForFunction(()=>window.crateFixture.model.health==='ready');
     assert.equal(await page.locator('[data-remove]').isDisabled(),false);await page.locator('#closeSession').click();
@@ -419,7 +422,8 @@ try {
       for(let i=0;i<50&&!retrying;i++) await live.waitForTimeout(100);
       assert.equal(retrying,true);assert.doesNotMatch(await live.locator('#status').innerText(),/retrying|interrupted|rate limit/i);
       await live.locator('#heart').click();await live.waitForFunction(()=>document.querySelector('#heart').getAttribute('aria-pressed')==='true');
-      assert.deepEqual(writes,['PUT']);await live.reload();await live.locator('#sessionButton').click();await live.locator('[data-play="0"]').waitFor();
+      assert.deepEqual(writes,['PUT']);await waitForCatalogue(live);await live.reload();await live.locator('#sessionButton').click();await live.locator('[data-play="0"]').waitFor();
+      await waitForCatalogue(live);
       await live.locator('[data-play="0"]').click();await live.locator('[data-remove="0"]:not(:disabled)').waitFor();await live.locator('[data-remove="0"]').click();
       await live.waitForFunction(()=>document.querySelectorAll('[data-remove]').length===0);assert.deepEqual(writes,['PUT','DELETE']);
     } finally {await isolated.close();}

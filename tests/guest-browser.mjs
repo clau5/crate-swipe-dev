@@ -1,3 +1,4 @@
+import {waitForCatalogue} from './stock-browser.js';
 // Real startup/session UI with deterministic endpoints. No real credentials or remote writes.
 import assert from 'node:assert/strict';
 import {mkdir,writeFile,readFile} from 'node:fs/promises';
@@ -29,6 +30,7 @@ async function setup({existing=false,unavailable=false,dry=false}={}) {
     else if(url.hostname==='api.discogs.com') {
       const token=request.headers().authorization?.replace('Discogs token=',''),user=token==='token-alice'?'alice':token==='token-bob'?'bob':null;
       if(token==='test-shared-token') {
+        if(dry)assert.equal(request.method(),'GET');
         if(url.pathname==='/database/search') {
           if(unavailable)return route.fulfill({status:403,contentType:'application/json',body:'{}'});
           body={pagination:{pages:1,items:2},results:songs.slice(0,2).map(s=>({id:s.releaseId,master_id:s.masterId,type:'release',title:s.artist+' - '+s.releaseTitle,cover_image:'https://images.example.test/cover.png'}))};
@@ -89,6 +91,7 @@ try {
       await page.locator('#syncGuest').click();await page.locator('#closeSetup').click();
       assert.equal(await page.locator('#session').isVisible(),true);assert.equal(await page.locator('#track').innerText(),track);assert.equal(await page.locator('#elapsed').innerText(),time);
       await page.screenshot({path:output+'guest-review-mobile.png'});
+      await waitForCatalogue(page);
       await page.reload();await page.locator('#dock').waitFor({state:'visible'});await page.locator('#sessionButton').click();assert.equal(await page.locator('[data-play]').count(),1);
       await page.locator('#closeSession').click();await page.locator('#chip').click();await page.locator('#y1').fill('2002');await page.locator('#goBtn').click();
       await page.locator('#dock').waitFor({state:'visible'});await page.locator('#sessionButton').click();assert.equal(await page.locator('[data-play]').count(),1);
@@ -105,6 +108,7 @@ try {
       await page.locator('#tok').fill('token-alice');await page.locator('#saveTok').click();await page.locator('#session').waitFor({state:'visible'});
       assert.equal(await page.locator('[data-play]').count(),3);assert.equal(await page.locator('#syncGuest').isVisible(),false);
       assert.deepEqual(t.writes.slice().sort((a,b)=>a.id-b.id),[{method:'PUT',user:'alice',id:1002},{method:'POST',user:'alice',id:11001}]);assert.equal(t.accounts.get('alice').has(11001),true);
+      await waitForCatalogue(page);
       await page.reload();await page.locator('#sessionButton').click();await page.waitForFunction(()=>document.querySelectorAll('[data-play]').length===3);
       await page.screenshot({path:output+'guest-synced-mobile.png'});
       await page.locator('#closeSession').click();await page.locator('#chip').click();await page.locator('#changeTok').click();await page.locator('#tok').fill('token-bob');await page.locator('#saveTok').click();
@@ -121,11 +125,24 @@ try {
       await likeTwo(page);await connect(page,'token-alice');await page.locator('#session').waitFor({state:'visible'});
       assert.equal(await page.locator('[data-play]').count(),2);assert.equal(await page.locator('#syncGuest').isVisible(),true);
       assert.match(await page.locator('#sessionRows').innerText(),/Not saved/);
+      await waitForCatalogue(page);
       await page.reload();await page.locator('#sessionButton').click();await page.waitForFunction(()=>document.querySelectorAll('[data-play]').length===2);
       t.fail.clear();await page.locator('#syncGuest').click();await page.locator('#syncGuest').waitFor({state:'hidden'});
       assert.equal(t.writes.filter(w=>w.id===1001).length,1);assert.equal(t.writes.filter(w=>w.id===1002).length,2);assert.ok(t.writes.every(w=>w.method==='PUT'));
       await page.locator('#newSession').click();assert.equal(await page.locator('[data-play]').count(),0);assert.equal(t.accounts.get('alice').size,2);
     } finally {await t.context.close();}
+  });
+  await check('dry run simulates guest sync and unlike without writing to either account',async()=>{
+    const t=await setup({dry:true}),{page}=t,prior=[...shared];
+    try{
+      await likeTwo(page);await connect(page,'token-alice');await page.locator('#session').waitFor({state:'visible'});
+      await page.locator('[data-library="wants"]').click();
+      assert.equal(await page.locator('#libraryRows .find-row').count(),2);
+      await waitForCatalogue(page);
+      await page.locator('#libraryRows .like').first().click();
+      await page.waitForFunction(()=>document.querySelectorAll('#libraryRows .find-row').length===1);
+      assert.equal(t.writes.length,0);assert.deepEqual([...shared],prior);
+    }finally{await t.context.close();}
   });
   await check('unavailable shared access gives an actionable connection path without erasing finds',async()=>{
     const t=await setup({unavailable:true}),{page}=t;
