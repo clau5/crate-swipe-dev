@@ -31,7 +31,8 @@ export function setupFilters(storage,search){
       $('#addStyle').onclick=()=>{add();input.focus();};
       input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();add();}};
       input.oninput=e=>{if(e.inputType==='insertReplacementText'||!e.inputType && options.includes(input.value))add();};
-      input.onchange=()=>{if(options.some(o=>eq(o,input.value)))add();};
+      // A blur between pointerdown and click must not insert chips and move
+      // the tapped button. Dig collects any remaining typed style in get().
     }
     function setMode(value){
       for(const b of mode.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.value===value));

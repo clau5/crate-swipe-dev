@@ -367,6 +367,8 @@ try {
   await check('session survives reload and changed filters',async()=>{
     await page.reload();await page.waitForFunction(()=>!!window.crateFixture);await page.locator('#sessionButton').click();assert.equal(await page.locator('[data-play]').count(),1);
     await page.locator('#closeSession').click();await page.locator('#chip').click();await page.locator('#style').fill('House');await page.locator('#goBtn').click();
+    await page.locator('#pick').waitFor({state:'hidden'});
+    assert.match(await page.locator('#chip').innerText(),/House/);
     await page.locator('#sessionButton').click();assert.equal(await page.locator('[data-play]').count(),1);await page.locator('#closeSession').click();
   });
   await check('release replay updates the playing identity and YouTube link',async()=>{
