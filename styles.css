@@ -1203,7 +1203,8 @@ body.overlay #position {display:none}
 #libraryBody .library-summary {flex-wrap:wrap}
 #libraryBody #scanTracks {margin:0;font-size:14px;min-height:44px}
 #scanControls {flex:none}
-#libraryRows .find-row {content-visibility:auto;contain-intrinsic-size:auto 146px}
+/* Paint the first screen immediately when switching back to Shop locally. */
+#libraryRows .find-row:nth-child(n+7) {content-visibility:auto;contain-intrinsic-size:auto 146px}
 #libraryRows .result,.shop-connect {font-size:14px;background:none;color:#bde6d0;min-height:44px}
 .shop-connect {padding:0}
 #libraryRows .result:has(.score) {border-radius:9px;background:#152b22;display:flex;margin:9px 0 0;width:100%;padding:10px;gap:5px 8px}
