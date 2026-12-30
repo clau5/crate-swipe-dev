@@ -91,7 +91,8 @@ export function createLookup(loadRelease,changed,storage) {
   function offers(row){
     const state=entry(row);
     if(!state)return [];
-    if(state.saved)return state.offers;
+    // The row may render while the directory is loading or offline.
+    if(state.saved || !index || !state.offers.length)return state.offers;
     const tracks=state.info?.tracks||[];
     return state.offers.map(o=>{
       const other=details.get(o.release);

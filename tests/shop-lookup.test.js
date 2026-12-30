@@ -6,6 +6,19 @@ import {partition} from '../scripts/route-stock.mjs';
 import {createLookup,songRecord,records} from '../shop-lookup.js';
 import {songs,releases} from './fixture.js';
 
+test('a shop row can render before the first directory loads and after a failed fetch',async t=>{
+  t.mock.method(globalThis,'fetch',async()=>new Response('offline',{status:503}));
+  const row=songRecord(songs[0]);
+  const lookup=createLookup(async id=>releases.get(id),()=>{});
+  const job=lookup.lookup(row);
+  assert.equal(lookup.checking(row),true);
+  assert.deepEqual(lookup.offers(row),[]);
+  await job;
+  assert.equal(lookup.checking(row),false);
+  assert.equal(lookup.error(row),true);
+  assert.deepEqual(lookup.offers(row),[]);
+});
+
 test('private local requests, external feed isolation, corrupt snapshot fallback and deduplication',async t=>{
   globalThis.location={hostname:'preview.example'};
   t.after(()=>delete globalThis.location);
