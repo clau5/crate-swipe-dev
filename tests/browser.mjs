@@ -28,7 +28,8 @@ async function calls(){return page.evaluate(()=>window.crateFixture.api.calls.fi
 try {
   await check('short sideways drags turn the same record, vertical drags only change releases',async()=>{
     await open();
-    await page.waitForFunction(()=>!document.querySelector('#nextCut').disabled);
+    await page.waitForSelector('#feed .card:first-child.multi-cut');
+    assert.equal(await page.locator('#activity,.cut-nav,#dots').count(),0);
     const swipe=(points,end='pointerup')=>page.evaluate(({points,end})=>{
       const feed=document.querySelector('#feed'), fx=window.crateFixture;
       const card=()=>feed.children[fx.active];
@@ -49,8 +50,44 @@ try {
     assert.deepEqual(await swipe([[1,-12],[100,-64]],'pointercancel'),start);
     assert.deepEqual(await swipe([[1,-12],[133,-51]]),[1,'A1',1,0,false]);
     assert.deepEqual(await swipe([[1,15],[-150,50]]),[0,'A1',0,0,false]);
-    await page.waitForFunction(()=>!document.querySelector('#nextCut').disabled);
+    await page.waitForSelector('#feed .card:first-child.multi-cut');
     assert.deepEqual(await swipe([[-21,1],[-170,4]]),[0,'B1',0,30,true]);
+  });
+  await check('one turn on release, no zoom, no change of center when the title wraps',async()=>{
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await open();
+    await page.waitForSelector('#feed .card:first-child.multi-cut');
+    const result=await page.evaluate(()=>{
+      const $=s=>document.querySelector(s);
+      const art=$('.card .art'), face=art.querySelector('.record-face');
+      const geometry=()=>{
+        const {x,y,width,height}=art.getBoundingClientRect();
+        return [x,y,width,height,$('#artist').getBoundingClientRect().y,$('#seek').getBoundingClientRect().y];
+      };
+      const before=geometry(), line=$('#track').offsetHeight;
+      const send=(type,x)=>art.dispatchEvent(new PointerEvent(type,{bubbles:true,
+        pointerId:9,isPrimary:true,pointerType:'touch',clientX:x,clientY:360}));
+      send('pointerdown',180);
+      send('pointermove',169);
+      send('pointermove',145);
+      const during=face.getAnimations().length;
+      send('pointerup',145);
+      $('#track').textContent='Return to Base (Late Night Mix)';
+      const animations=face.getAnimations();
+      const turn=animations[0];
+      turn.pause();
+      turn.currentTime=turn.effect.getTiming().duration/2;
+      const m=new DOMMatrix(getComputedStyle(face).transform);
+      return {before,after:geometry(),lines:$('#track').offsetHeight/line,during,
+        changes:animations.map(a=>a.transitionProperty),scale:Math.hypot(m.a,m.b),
+        angle:Math.atan2(m.b,m.a)*180/Math.PI};
+    });
+    await page.emulateMedia({reducedMotion:'reduce'});
+    assert.equal(result.lines,2);
+    assert.deepEqual(result.after,result.before);
+    assert.equal(result.during,0);
+    assert.deepEqual(result.changes,['transform']);
+    assert.ok(Math.abs(result.scale-1)<.00001 && result.angle>0 && result.angle<30);
   });
   await check('unavailable videos are filtered before their cards enter the feed',async()=>{
     await open('fixture=1&unavailable=aaaaaaaaaaa,bbbbbbbbbbb');
@@ -295,8 +332,9 @@ try {
   await check('reference screen geometry and local assets',async()=>{
     assert.equal(await page.locator('#track').innerText(),'Tried and true');
     const cover=await page.locator('.card .art').first().boundingBox(),bar=await page.locator('#bar').boundingBox(),dock=await page.locator('#dock').boundingBox();
-    assert.equal(cover.width,300);assert.ok(Math.abs(cover.x-52)<1);assert.ok(Math.abs(cover.y-271)<2,JSON.stringify(cover));
-    assert.ok(Math.abs(bar.y-39)<1);assert.ok(Math.abs(dock.y-701)<2,JSON.stringify(dock));
+    // Two lines of title space keep both controls and artwork still on a track change.
+    assert.equal(cover.width,300);assert.ok(Math.abs(cover.x-52)<1);assert.ok(Math.abs(cover.y-260)<2,JSON.stringify(cover));
+    assert.ok(Math.abs(bar.y-39)<1);assert.ok(Math.abs(dock.y-679)<2,JSON.stringify(dock));
     // 3.1.1: circular cover, smaller handset type, tight 300px-blur glow sitting slightly above the cover's centre.
     const look=await page.evaluate(()=>{const cs=e=>getComputedStyle(document.querySelector(e));const b=document.querySelector('#backdrop').getBoundingClientRect();
       return {radius:cs('.card .art').borderRadius,artist:cs('#dock .artist').fontSize,track:cs('#dock .track').fontSize,blur:cs('#backdrop').filter,glow:{w:b.width,h:b.height,cy:b.y+b.height/2}};});

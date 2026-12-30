@@ -23,7 +23,10 @@
   --bottom:max(env(safe-area-inset-bottom),clamp(20px,calc(6.2dvh - 15px),39px));
   --width:min(346px,calc(100vw - 56px));
   --art:min(300px,calc(100vw - 102px),calc(100dvh - 360px));
-  --dock-h:146px
+  /* Reserve the largest footer at each breakpoint. The sleeve never
+     depends on the number of lines in the current title or artist. */
+  --dock-h:224px;
+  --identity-h:64px
 }
 * {
   box-sizing:border-box;
@@ -264,6 +267,7 @@ button,a {
   width:var(--width);
   z-index:7
 }
+body:not(.overlay) #dock .identity {min-height:var(--identity-h)}
 .identity {
   display:flex;
   align-items:flex-start;
@@ -901,6 +905,8 @@ body.overlay #paused {
   container-type:size
 }
 .cover-stage .art {
+  /* Center over the usual two-line controls when there is room. */
+  top:clamp(0px,(100cqh - var(--art) - 32px)/2,34px);
   width:min(var(--art),max(100px,calc(100cqh - 32px)));
   height:min(var(--art),max(100px,calc(100cqh - 32px)))
 }
@@ -1146,32 +1152,36 @@ body.overlay .actions {margin-right:0}
 #feed .card:not(.gate),#review {touch-action:none;touch-action:pinch-zoom}
 #review {position:fixed;inset:0;z-index:3;outline:none;overflow:hidden}
 
-/* The fixed circular mask stays aligned with the tap target as the label turns. */
-.cover-stage .art>img {transform:rotate(calc(var(--cut-turn,0deg) + var(--cut-pull,0deg))) scale(1.05)}
-.multi-cut .cover-stage .art::after {
+/* Crop once inside a fixed circle. The artwork and rim mark share one
+   rotation, with no change to scale, position, or the cover's hit area. */
+.cover-stage .art {isolation:isolate}
+.record-face {
+  position:absolute;
+  inset:0;
+  transform-origin:center;
+  transform:rotate(var(--cut-turn,0deg))
+}
+.record-face img {
+  position:absolute;
+  inset:-2.5%;
+  width:105%;
+  height:105%;
+  object-fit:cover
+}
+.multi-cut .record-face::after {
   content:"";
   position:absolute;
   inset:0;
   background:radial-gradient(circle at 50% 11px,#fff 2.8px,#0007 3.4px,transparent 4.6px);
-  transform:rotate(calc(var(--cut-turn,0deg) + var(--cut-pull,0deg)));
   pointer-events:none
 }
 @media (prefers-reduced-motion:no-preference) {
-  .cover-stage .art>img,.cover-stage .art::after {transition:transform 270ms cubic-bezier(.2,.77,.24,1)}
-  .turning .cover-stage .art>img,.turning .cover-stage .art::after {transition-duration:45ms}
+  .record-face {transition:transform 270ms cubic-bezier(.2,.77,.24,1)}
 }
 #review:not([hidden]) ~ #empty {visibility:hidden}
 #returnDig {height:44px;background:var(--surface);text-align:left;padding:0 18px;font-size:14px;flex:1;border-radius:26px;color:var(--mut);font-weight:500}
-.cut-nav {margin:0 auto 18px;text-align:center}
-.cut-step {display:flex;justify-content:center;align-items:center;margin:auto}
-.cut-step button {padding:0;background:none;color:var(--mut);font-size:23px;min-width:44px;min-height:44px}
-.cut-step button:disabled {visibility:hidden}
-#activity {font-size:14px;line-height:20px;letter-spacing:-.02em;min-width:0;width:210px}
 #position {color:var(--mut);font-size:12px;line-height:23px;max-width:48px;overflow:hidden;text-overflow:ellipsis}
-body.overlay #position,body.overlay .cut-nav {display:none}
-#dots {display:flex;min-height:12px;gap:7px;align-items:center;justify-content:center}
-#dots span {width:6px;height:6px;border-radius:50%;background:#ffffff55}
-#dots .selected {background:white;width:15px;height:6px;border-radius:6px}
+body.overlay #position {display:none}
 #sound {top:calc(var(--player-center-y) + var(--player-art-size)/2 - 48px)}
 #hint {top:calc(var(--player-center-y) + var(--player-art-size)/2 - 25px)}
 #status button {pointer-events:auto;background:none;font-weight:600;color:#bce6ce;margin:-6px -4px -6px 6px;min-height:38px}
@@ -1225,15 +1235,15 @@ body.overlay #position,body.overlay .cut-nav {display:none}
 #pick .row>div {min-width:0}
 #pick .row label {font-size:13px}
 @media (max-height:680px){
-  .cut-nav {margin-bottom:4px}
+  :root {--dock-h:192px}
   .progress {margin-top:14px}
-  #activity {font-size:13px}
-  #dots {min-height:8px}
   .track,.artist {-webkit-line-clamp:2}
 }
+@media (max-height:650px){
+  :root {--dock-h:177px;--identity-h:58px}
+}
 @media (max-height:520px){
-  .cut-nav {margin-bottom:0}
-  #dots {display:none}
+  :root {--dock-h:79px;--identity-h:38px}
   #dock .youtube,#dock #matchWarning {display:none}
   .track,.artist {-webkit-line-clamp:1}
 }

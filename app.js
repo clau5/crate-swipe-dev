@@ -279,9 +279,11 @@ $('#tokenForm').onsubmit = async event => {
   finally { connecting = false; $('#saveTok').disabled = false; }
 };
 
-function artHTML(song, loading='eager') {
+function artHTML(song, loading='eager', record=false) {
   const src = https(song.cover || song.cover2);
-  return `<div class="ph"><b>${esc(song.artist)}</b><span>${esc(song.releaseTitle)}</span></div>${src || (fixture && song.cover?.startsWith('tests/')) ? `<img src="${esc(src || song.cover)}" data-alt="${esc(https(song.cover2))}" alt="${esc(song.releaseTitle)} cover" loading="${loading}" fetchpriority="${loading==='eager'?'high':'low'}" decoding="async">` : ''}`;
+  const fallback = `<div class="ph"><b>${esc(song.artist)}</b><span>${esc(song.releaseTitle)}</span></div>`;
+  const image = src || (fixture && song.cover?.startsWith('tests/')) ? `<img src="${esc(src || song.cover)}" data-alt="${esc(https(song.cover2))}" alt="${esc(song.releaseTitle)} cover" loading="${loading}" fetchpriority="${loading==='eager'?'high':'low'}" decoding="async">` : '';
+  return fallback + (record ? `<div class="record-face">${image}</div>` : image);
 }
 function wireArt(root) {
   const img = root.querySelector('img'); if (!img) return;
@@ -454,7 +456,7 @@ function shareMissing() {
 }
 function makeCard(song,lazy) {
   const el = document.createElement('section'); el.className = 'card'; el.setAttribute('aria-label',song.trackTitle || song.videoTitle);
-  el.innerHTML = `<div class="composition"><button class="release-meta" aria-label="Explore ${esc(song.releaseTitle)}"><b>${esc(song.releaseTitle)}</b><span>${esc([song.label,song.year,song.country].filter(Boolean).join(' · '))}</span></button><div class="cover-stage"><div class="art">${artHTML(song,lazy?'lazy':'eager')}</div></div></div>`;
+  el.innerHTML = `<div class="composition"><button class="release-meta" aria-label="Explore ${esc(song.releaseTitle)}"><b>${esc(song.releaseTitle)}</b><span>${esc([song.label,song.year,song.country].filter(Boolean).join(' · '))}</span></button><div class="cover-stage"><div class="art">${artHTML(song,lazy?'lazy':'eager',true)}</div></div></div>`;
   el.dataset.release=song.releaseId;el.dataset.video=song.vid;
   wireArt(el.querySelector('.art'));
   el.querySelector('.release-meta').onclick = event => { event.stopPropagation(); openRelease(playing.song||song); };
@@ -576,26 +578,7 @@ function activeCard(){
   return reviewOpen?$('#review').firstElementChild:cards[active]?.el;
 }
 function renderCuts(){
-  const {song,source,list,index}=playing;
-  $('.cut-nav').hidden=!!currentModal||!song;
-  if(!song)return;
-  const count=currentCuts.length, i=currentCuts.findIndex(s=>s.vid===song.vid);
-  activeCard()?.classList.toggle('multi-cut',count>1);
-  const queue=source==='session'?'Session':source==='history'?'Recently played':'Digging';
-  const anchor=list[index], preview=anchor && anchor.vid!==song.vid;
-  const liked=source==='session'?new Set(reviewItems().map(trackKey)):null;
-  const sub=liked && !preview && liked.has(trackKey(song))
-    ? 'Session · '+list.slice(0,index+1).filter(s=>liked.has(trackKey(s))).length+' of '+liked.size+' liked'
-    : (preview?'Exploring':queue)+' · '+(i<0?'View tracks':(i+1)+' of '+count+' playable');
-  $('#activity').textContent=sub;
-  $('#activity').setAttribute('aria-label',sub+'. Open tracklist');
-  $('#position').textContent=song.position||'';
-  for(const id of ['previousCut','nextCut'])$('#'+id).disabled=count<2;
-  const dots=$('#dots');dots.hidden=count<2;dots.replaceChildren();
-  const from=Math.max(0,Math.min(i-3,count-7));
-  for(let n=from;n<Math.min(from+7,count);n++){
-    const dot=document.createElement('span');dot.classList.toggle('selected',n===i);dots.append(dot);
-  }
+  activeCard()?.classList.toggle('multi-cut',currentCuts.length>1);
 }
 function refreshCuts(){
   const song=playing.song;
@@ -634,8 +617,6 @@ function switchCut(song,dir=1){
   }else play(song,playing.source,playing.list,playing.index);
   playing.sideways=dir;
   turnRecord(activeCard(),dir);
-  if(!matchMedia('(prefers-reduced-motion: reduce)').matches)
-    $('#track').animate([{opacity:.4,translate:dir*10+'px 0'},{opacity:1,translate:'0 0'}],{duration:190,easing:'ease-out'});
 }
 function stepCut(dir){
   if(!playing.song||currentModal)return;
@@ -644,9 +625,6 @@ function stepCut(dir){
   const i=cuts.findIndex(s=>s.vid===playing.song.vid);
   switchCut(cuts[(i+dir+cuts.length)%cuts.length],dir);
 }
-$('#activity').onclick=()=>openRelease(playing.song);
-$('#previousCut').onclick=()=>stepCut(-1);
-$('#nextCut').onclick=()=>stepCut(1);
 // Only a locked vertical gesture may move the feed. Shift the visible
 // compositions during the drag, keeping scroll snap and the observer still.
 // Commit a single page on release, then ease out the remaining distance.
@@ -1001,6 +979,7 @@ function renderDock() {
   }
   const song = playing.song; renderCuts(); $('#dock').hidden = !song || (currentModal && !['session','release'].includes(currentModal.id));
   if (!song) return;
+  $('#position').textContent = song.position || '';
   $('#artist').textContent = song.artist; $('#track').textContent = song.trackTitle || song.videoTitle;
   $('#youtube').href = 'https://www.youtube.com/watch?v=' + song.vid; $('#videoTitle').textContent = song.videoTitle;
   const target = model && actionModel(song);
@@ -1068,9 +1047,8 @@ function syncGeometry() {
   document.documentElement.style.setProperty('--player-art-size',size+'px');
 }
 new ResizeObserver(() => {
-  if (!currentModal) document.documentElement.style.setProperty('--dock-h',$('#dock').offsetHeight+'px');
-  else if (currentModal.contains($('#dock'))) currentModal.style.setProperty('--panel-dock',$('#dock').offsetHeight+'px');
-  requestAnimationFrame(syncGeometry);
+  // Only an open sheet needs to track the live height of the controls.
+  if (currentModal?.contains($('#dock'))) currentModal.style.setProperty('--panel-dock',$('#dock').offsetHeight+'px');
 }).observe($('#dock'));
 window.addEventListener('resize',()=>requestAnimationFrame(syncGeometry));
 let geometryFrame;
@@ -1211,7 +1189,7 @@ document.addEventListener('keydown', event => {
     else if (!event.shiftKey && (document.activeElement === last || !currentModal.contains(document.activeElement))) { event.preventDefault(); first?.focus(); }
     return;
   }
-  if(!currentModal && (event.target===$('#chip')||event.target.closest('.cut-step')) && ['ArrowLeft','ArrowRight'].includes(event.key)){
+  if(!currentModal && event.target===$('#chip') && ['ArrowLeft','ArrowRight'].includes(event.key)){
     event.preventDefault();stepCut(event.key==='ArrowRight'?1:-1);return;
   }
   if (event.target.matches('input,select,textarea,button,a') || event.ctrlKey || event.metaKey || event.altKey) return;

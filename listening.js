@@ -66,8 +66,8 @@ export function installSwipes(root,{horizontal,beginVertical,getCard}){
     if(axis || d.moved || Math.max(Math.abs(x),Math.abs(y))>=8)suppressUntil=performance.now()+350;
     const valid=!abort && d.card===getCard() && d.card.dataset.video===d.video;
     const dir=valid?swipeStep(axis,x,y,e.timeStamp-d.start):0;
-    d.card.classList.remove('turning');
-    d.card.style.removeProperty('--cut-pull');
+    // A horizontal swipe commits the same single turn as a keyboard step.
+    // Avoid restarting a transition for every move or snapping back on release.
     if(axis==='x' && dir)horizontal(dir);
     if(axis==='y' && (d.slide||dir))(d.slide||beginVertical(d.card)).end(dir);
   }
@@ -91,12 +91,7 @@ export function installSwipes(root,{horizontal,beginVertical,getCard}){
       if(e.isTrusted && !root.hasPointerCapture(e.pointerId))root.setPointerCapture(e.pointerId);
       if(drag.axis==='y')drag.slide=beginVertical(drag.card);
     }
-    if(reduce.matches)return;
-    if(drag.axis==='y')drag.slide.move(dy);
-    else if(drag.card.classList.contains('multi-cut')){
-      drag.card.classList.add('turning');
-      drag.card.style.setProperty('--cut-pull',(-turn*.85*Math.tanh(dx/38))+'deg');
-    }
+    if(drag.axis==='y' && !reduce.matches)drag.slide.move(dy);
   });
   root.addEventListener('pointerup',e=>end(e));
   root.addEventListener('pointercancel',e=>end(e,true));
