@@ -6,8 +6,9 @@ import {resolve,join} from 'node:path';
 const out=resolve(process.argv[2]||'dist');
 mkdirSync(out,{recursive:true});
 const build=(file,options=[])=>execFileSync('esbuild',[file,'--minify','--target=safari16,chrome106','--outfile='+join(out,file),...options],{stdio:'inherit'});
-build('app.js',['--bundle','--format=esm','--external:./config.js','--external:./vinyl.js','--external:./tests/fixture.js']);
+build('app.js',['--bundle','--format=esm','--external:./config.js','--external:./vinyl.js','--external:./buying-view.js','--external:./tests/fixture.js']);
 build('vinyl.js',['--format=esm']);
+build('buying-view.js',['--bundle','--format=esm']);
 build('styles.css');
 const html=readFileSync('index.html','utf8')
   .replace(/<link rel="modulepreload" href="[^"]+">/g,'')

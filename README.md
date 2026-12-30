@@ -35,6 +35,9 @@ For a deterministic, credential-free local demo, open [the local demo](http://12
 - Unliking a track removes its line. Crate only removes a release it added when it can verify the marker and there are no other likes, notes or rating. Existing wants stay in place. Earlier record-only likes cannot identify the original track.
 - **Shop locally** combines likes with the connected Discogs wantlist and groups them by record. Tap **Find vinyl** to check one record. Open a result to inspect the tracks, price, snapshot date and shop link.
 - A matching Discogs release ID scores 100%. Other pressings earn the percentage of original track positions matched by artist and track version. Two tracks from a ten-track source give 20%, even if the shop's album has extra tracks. A remix or missing tracklist can leave a lead unverified. A track missing from a shop's preview list may still be on the record.
+- **Other vinyl** opens from the like confirmation, the Session row or a liked track in a shop detail. A confident like starts one background vinyl search and inspects up to three other tracklists, giving playback priority. The result count only includes matching artists and track versions. For an uncertain video, choose a track first. **Check more releases** checks six more candidates at a time. Results are cached on the device for a day. Discogs price comparisons use the lowest reported EUR listing for each pressing before postage, cached for 30 minutes. Prices can reflect different conditions.
+- **Shop locally → By seller** checks the seven indexed Barcelona shops against your session and wantlist. Add other Discogs sellers by username or shop URL. Their public inventories load on demand, five 100-item pages at a time. The list shows partial results until all pages have been checked. The comparison covers these sellers only. Use **Only the original releases** to exclude alternate pressings.
+- The seller ranking counts each matched source record once, then compares liked track coverage. A seller can cover some tracks on a release without covering all of them. A compilation can cover multiple wants with one purchase. The suggested basket combines listings in one currency, deduplicates copies and uses a bounded price optimization for small baskets, then a coverage heuristic for large lists. Tap a listing to check availability, delivery and condition. Enter one shipping quote per seller to see a total. This makes no purchases or changes to your Discogs cart.
 - **Check all once** checks the list one record at a time. Pause checks to stop after the current record. Closing the sheet also pauses. The app keeps dated results on the device until refreshed, subject to browser storage. Confirm pickup with the shop.
 - For iPhone Voice Control, the playback heart is named **Like track** or **Unlike track**. Headphone commands retain their standard meanings where supported. Playback depends on the foreground YouTube player.
 - Tap the release metadata to see its tracklist and Discogs link.
@@ -47,7 +50,7 @@ Crate saves up to eight unplayed tracks as the queue fills. Reopening with the s
 
 Stock loads only on an explicit shop check. Matching runs in the browser. The app uses Dancing Vinyl's online catalogue and Discogs listings from NUT Records, Rhythm Control, Bite It, Daily Records, Pentagram and Ultra-Local. Discogs offers start with release IDs and metadata. To compare alternate editions, a lookup can fetch up to three candidate Discogs tracklists. A compilation needs track credits or another link to the original release to be discoverable.
 
-Opening the app, liking a track, replaying tracks and opening either tab make zero shop requests. A check loads the small directory in `stock/v2/` and only relevant pages. A failed check can be retried per record.
+Opening the app, liking a track, replaying tracks and opening either primary tab make zero seller inventory requests. Only opening a comparison requests marketplace price floors. A check loads the small directory in `stock/v2/` and only relevant pages. A failed check can be retried per record.
 
 Private previews authenticate inventory requests with same-origin cookies. On a user-initiated check, the matcher tries a newer public snapshot if needed and falls back to the packaged one. No personal token, notes or search terms go to the publisher. The listing date shows when the data was collected.
 
@@ -71,6 +74,7 @@ node --test tests/vinyl.test.js
 | `styles.css` | Figma-derived layout, responsive rules and Inter typography |
 | `app.js` | UI, feed, shared players, seek controls and authentication |
 | `core.js` | Original v2.3 discovery, matching, rate-limited API and cache integration |
+| `buying-view.js`, `buying.js` | Alternate vinyl, seller inventories, suggested orders and postage |
 | `library-view.js`, `shop-lookup.js`, `vinyl.js` | Shared record rows, tracklist lookups, shop matches and scoring |
 | `session.js` | Persistent guest/account discoveries and resumable wantlist import |
 | `catalogue-client.js`, `config.js` | Public throwaway account client and shared-token configuration |

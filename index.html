@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#000000">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="app-version" content="crate-swipe 3.4.3-dev">
+<meta name="app-version" content="crate-swipe 3.5.0-dev">
 <meta name="description" content="Dig through vinyl. Discover a track, save a record, find your next favourite.">
 <title>Crate Swipe</title>
 <link rel="icon" href="assets/icons/session.svg" type="image/svg+xml">
@@ -78,7 +78,7 @@
   <div class="row" style="margin-top:14px"><button class="pill" id="resetSeen">Reset seen songs</button><button class="pill" id="changeTok">Change token</button></div>
   <p class="small">Only YouTube videos linked on Discogs releases are used. Vinyl only. Swipe up for another record or sideways for another track. Tap the heart to save a find to your guest session, or directly to your wantlist when connected. Tap share to send someone the song you're hearing. Keys: Space pause · L like · E explore · M mute.</p>
   <p class="small" id="seenCount"></p>
-  <p class="small">Version 3.4.3-dev</p>
+  <p class="small">Version 3.5.0-dev</p>
   <details><summary>Listening stats</summary><div class="stats" id="stats"></div><button class="pill" id="resetStats">Reset stats</button></details>
 
 </dialog>
@@ -89,6 +89,25 @@
     <button data-library="vinyl" aria-pressed="false">Shop locally</button>
   </div>
   <div id="libraryBody" hidden>
+    <div id="shopMode" role="group" aria-label="View shop matches">
+      <button id="byRecord" type="button" aria-pressed="true">By record</button>
+      <button id="bySeller" type="button" aria-pressed="false">By seller</button>
+    </div>
+    <div id="sellerPanel" hidden>
+      <div class="seller-intro"><p id="sellerStatus" class="small" role="status"></p><button id="sellerScan" class="buy-action">Check sellers</button></div>
+      <label class="exact-orders"><input id="exactOrders" type="checkbox"> Only the original releases</label>
+      <div id="sellerMatches"></div>
+      <details id="otherShops">
+        <summary>Check a Discogs seller</summary>
+        <p class="small">Use a username or shop link. Large inventories load in batches of 500 listings.</p>
+        <form id="sellerForm"><input type="text" id="sellerName" aria-label="Discogs seller name or shop link" placeholder="@seller" autocapitalize="none" autocomplete="off" spellcheck="false" required><button type="submit" class="pill">Check</button></form>
+        <p class="small" id="sellerMessage" role="status"></p>
+        <div id="sellerPages"></div>
+        <a class="buy-action" href="https://www.discogs.com/sell/mywants?format=Vinyl" target="_blank" rel="noopener noreferrer">Find sellers on Discogs</a>
+      </details>
+      <p class="small" id="sellerScope"></p>
+    </div>
+    <div id="recordsPanel">
     <div class="library-summary"><p id="libraryIntro" class="intro" role="status"></p>
     <div id="scanControls" hidden>
       <button id="scanTracks">Check all once</button>
@@ -97,6 +116,7 @@
     <p class="small" id="scanStatus" hidden></p>
     <input id="libraryQuery" type="search" placeholder="Search artist, track, shop or ID" aria-label="Filter records">
     <div id="libraryRows"></div>
+    </div>
   </div>
   <div id="sessionBody">
   <p class="intro" id="sessionSummary">A few good finds, all in one place.</p>

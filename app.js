@@ -1017,6 +1017,12 @@ async function like(song) {
   if (result && target.error) notify(target.error,6000);
   else if (result) notify(target.isGuest ? result.adding ? 'Saved to this session' : 'Removed from this session' : dryRun && !fixture ? 'Dry run: no Discogs change sent.' : result.adding ? 'Liked track · saved to wantlist' : result.removedRecord ? 'Removed from wantlist' : 'Track unliked · record kept');
   if (target.error) notify(target.error,10000);
+  if(result?.adding && !target.error){
+    library.justLiked(song);
+    const find=document.createElement('button');find.textContent='Other vinyl';
+    find.onclick=()=>{if(model===owner)library.otherVinyl(song);};
+    $('#status').append(find);
+  }
   if(result && !result.adding && !target.error){
     const undo=document.createElement('button');undo.textContent='Undo';
     undo.onclick=async()=>{
@@ -1109,7 +1115,7 @@ setInterval(updateSeek,250);
 
 const library = setupLibrary({
   storage:cache,
-  getModel:()=>model,reviewItems,loadRelease:id=>loadRelease(id,0),connect:openSetup,like,actionModel,
+  getModel:()=>model,reviewItems,loadRelease,getCatalogue:(path,priority)=>api.get(path,priority),connect:openSetup,like,actionModel,
   busy:()=>guestSession.syncing,notice:notify,
   artwork:value=>https(value) || (fixture && value?.startsWith('tests/') ? value : ''),
   isPlaying:song=>playing.source!=='feed' && playing.song?.vid===song.vid && ready[current] && players[current].getPlayerState()===1,

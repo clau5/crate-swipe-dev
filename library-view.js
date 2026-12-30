@@ -42,7 +42,7 @@ function description(row,o) {
   return [title,o.total && o.percent!=null?o.count+' of '+o.total+' tracks':''].filter(Boolean).join(' · ');
 }
 
-export function setupLibrary({storage,getModel,reviewItems,loadRelease,connect,play,like,actionModel,busy,notice,artwork,isPlaying}) {
+export function setupLibrary({storage,getModel,reviewItems,loadRelease,getCatalogue,connect,play,like,actionModel,busy,notice,artwork,isPlaying}) {
   const sheet=$('#session'),results=$('#libraryRows'),query=$('#libraryQuery');
   const intro=$('#libraryIntro'),scanButton=$('#scanTracks'),scanInfo=$('#scanStatus');
   // This native dialog sits above the existing sheet, without moving the audio player.
@@ -56,6 +56,40 @@ export function setupLibrary({storage,getModel,reviewItems,loadRelease,connect,p
     const local=new Set(items.map(s=>s.wantedReleaseId||s.releaseId));
     return records(getModel(),items,true).sort((a,b)=>Number(local.has(b.id))-Number(local.has(a.id)));
   }
+  let buying,opening,sellers=false;
+  async function shopping(){
+    if(buying)return buying;
+    const source=lookup;
+    opening ||= import('./buying-view.js').then(({setupBuying})=>{
+      if(lookup!==source)return;
+      return buying=setupBuying({el,button,storage,get:getCatalogue,lookup:source,rows,
+        isCurrent:()=>lookup===source});
+    }).catch(()=>{opening=null;notice('Couldn’t open vinyl search. Try again.');});
+    return opening;
+  }
+  function showSellers(active){
+    sellers=active;
+    $('#bySeller').setAttribute('aria-pressed',String(active));
+    $('#byRecord').setAttribute('aria-pressed',String(!active));
+    $('#recordsPanel').hidden=active;
+    $('#sellerPanel').hidden=!active;
+    if(active){
+      stopScan();
+      if(buying){$('#otherShops').hidden=false;buying.show();return;}
+      $('#otherShops').hidden=true;$('#sellerScan').hidden=true;
+      $('#sellerStatus').textContent='Opening seller search…';
+      shopping().then(view=>{if(sellers && sheet.open && page==='vinyl'){
+        if(view){$('#otherShops').hidden=false;view.show();}
+        else $('#sellerStatus').textContent='Couldn’t load sellers. Tap By seller to retry.';
+      }});
+    }else{
+      buying?.pause();
+      if(page==='vinyl')paint();
+    }
+  }
+  $('#bySeller').onclick=()=>showSellers(true);
+  $('#byRecord').onclick=()=>showSellers(false);
+  function openOther(row,t){shopping().then(view=>view?.open(row,t));}
   function schedule() {
     if(!sheet.open || frame)return;
     frame=requestAnimationFrame(()=>{
@@ -66,7 +100,7 @@ export function setupLibrary({storage,getModel,reviewItems,loadRelease,connect,p
     });
   }
   function stopScan(){scan=null;}
-  sheet.addEventListener('close',()=>{stopScan();detail.close();});
+  sheet.addEventListener('close',()=>{stopScan();buying?.pause();detail.close();});
   detail.addEventListener('close',()=>{selected=null;});
   detail.onclick=e=>{
     if(e.target===detail && e.clientY<detail.getBoundingClientRect().top) detail.close();
@@ -164,7 +198,12 @@ export function setupLibrary({storage,getModel,reviewItems,loadRelease,connect,p
       }
       return node;
     }
-    node.append(audio,heart);return node;
+    const alt=button('Other vinyl',()=>openOther(row,t),'buy-action session-vinyl');
+    alt.dataset.vinyl=i;
+    alt.setAttribute('aria-label','Other vinyl for '+title);
+    node.append(audio,heart,alt);
+    shopping().then(view=>view?.badge(alt,row,t));
+    return node;
   }
   function sessionRows(items) {
     $('#sessionRows').replaceChildren(...items.map((s,i)=>makeRow(songRecord(s),'session',i,[])));
@@ -238,7 +277,7 @@ export function setupLibrary({storage,getModel,reviewItems,loadRelease,connect,p
       for(const t of row.likes){
         const s=resolveSong(row,t,songs);
         const line=el('div',null,'liked-tools');
-        line.append(el('span','♥ '+t.title));
+        line.append(el('span','♥ '+t.title),button('Other vinyl',()=>openOther(row,t),'buy-action'));
         if(s && (actionModel(s).isGuest?actionModel(s).has(s):actionModel(s).liked(s))) {
           const remove=button('Unlike',()=>{detail.close();like(s);},'unlike');
           remove.disabled=actionModel(s).busy(s)||actionModel(s).health!=='ready'||busy();
@@ -252,6 +291,7 @@ export function setupLibrary({storage,getModel,reviewItems,loadRelease,connect,p
     detail.scrollTop=scroll;
   }
   function switchTo(next) {
+    if(sellers){page='session';showSellers(false);}
     page=next;revision='';query.value='';sheet.scrollTop=0;limit=40;
     for(const b of sheet.querySelectorAll('[data-library]'))b.setAttribute('aria-pressed',String(b.dataset.library===page));
     $('#sessionBody').hidden=page!=='session';$('#libraryBody').hidden=page==='session';
@@ -279,6 +319,7 @@ export function setupLibrary({storage,getModel,reviewItems,loadRelease,connect,p
   const refreshAll=()=>runScan(true),scanRemaining=()=>runScan(false);
   function paint() {
     if(page==='session')return;
+    if(sellers){buying?.update();return;}
     const model=getModel(),term=query.value.trim().toLowerCase();
     const focused=results.contains(document.activeElement)?document.activeElement:null;
     const id=focused?.closest('[data-record]')?.dataset.record,cls=focused?.classList[0];
@@ -315,11 +356,18 @@ export function setupLibrary({storage,getModel,reviewItems,loadRelease,connect,p
   }
   for(const b of sheet.querySelectorAll('[data-library]'))b.onclick=()=>switchTo(b.dataset.library);
   query.oninput=()=>{limit=40;paint();};
-  return {sessionRows,detailsOpen:()=>detail.open,
+  return {sessionRows,detailsOpen:()=>detail.open||buying?.isOpen(),
+    justLiked(song){
+      if(song.conf!=='high'||!song.trackTitle)return;
+      const row=songRecord(song);
+      shopping().then(view=>view?.warm(row,row.likes[0]));
+    },
+    otherVinyl(song){const row=songRecord(song);openOther(row,row.likes[0]);},
     open(){switchTo('session');},
     refresh(){
       const model=getModel();
       if(model!==previous){
+        buying?.dispose();buying=null;opening=null;
         previous=model;stopScan();detail.close();results.replaceChildren();switchTo('session');
         lookup=createLookup(loadRelease,schedule,storage);
       }

@@ -52,11 +52,11 @@ export function createLookup(loadRelease,changed,storage) {
     })().catch(()=>{failed=true;}).finally(()=>{pending=null;changed();});
     return pending;
   }
-  async function read(id) {
+  async function read(id,priority=0) {
     if (details.has(id)) return details.get(id);
     if (reading.has(id)) return reading.get(id);
     if (!Number.isSafeInteger(id)||id<1) throw Error('Invalid release');
-    const task=loadRelease(id).then(rel=>{
+    const task=loadRelease(id,priority).then(rel=>{
       if(rel?.id!==id || !Array.isArray(rel.tracklist)) throw Error('No tracklist');
       const tracks=flattenTracks(rel.tracklist).map(t=>({
         title:t.title,position:t.position,artist:artistString(t.artists)||artistString(rel.artists)

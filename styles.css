@@ -1277,3 +1277,67 @@ body.overlay #position {display:none}
 #pick .facet .library-tabs {margin-top:8px}
 #pick .facet p {margin-top:4px}
 #pick .choices #genre {padding-right:26px}
+
+/* The shopping tools stay inside the existing record sheet. */
+#shopMode {display:flex;gap:21px;border-bottom:1px solid #ffffff20;margin:-10px 0 10px}
+#shopMode button,.buy-action,.choice-cut {min-height:44px;background:transparent;padding:0;color:#bde6d0;text-decoration:none;font-size:14px;font-weight:500;display:inline-flex;align-items:center;text-align:left}
+#shopMode button {color:#b4b4ba;border-bottom:2px solid transparent}
+#shopMode [aria-pressed=true] {border-color:#bde6d0;color:#fff}
+#sessionRows .find-row:has(.session-vinyl) {padding:14px 0 4px;row-gap:0}
+.session-vinyl {grid-column:2/-1;justify-self:start}
+.liked-tools {flex-wrap:wrap}
+.liked-tools .buy-action {flex:none}
+.buy-note,.edition-meta,.edition-kind,.seller-card summary span span,.seller-item b+span,.matched-title,#sellerScope.small {
+  font-size:13px;font-weight:400;line-height:1.45;color:#b9b9be;display:block
+}
+#sellerPanel,.compare-vinyl {font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#sellerPanel .seller-intro,.seller-page,.postage,#sellerForm,.seller-card summary,.seller-item,.edition-row {
+  display:flex;align-items:center;justify-content:space-between;gap:12px
+}
+#sellerStatus.small {margin:0;font-size:14px;color:#e0e0e0}
+#sellerScan,.seller-page .buy-action {flex:none}
+#sellerPanel .exact-orders {display:flex;align-items:center;min-height:44px;margin:0 0 8px;font-size:14px}
+.exact-orders input {width:18px;height:18px}
+#sellerPanel .seller-card {margin:0;padding:16px 0 18px}
+.seller-card summary {min-height:44px;list-style:none;padding-right:20px;position:relative}
+.seller-card summary::-webkit-details-marker {display:none}
+.seller-card summary::after {position:absolute;content:'';right:2px;width:7px;height:7px;border:solid #ccc;border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
+.seller-card[open] summary::after {transform:rotate(225deg)}
+.seller-copy,.seller-item>span:first-child,.edition-caption {min-width:0}
+.seller-cost {text-align:right;flex:none}
+.seller-card summary b,.seller-item b {color:white;font-weight:500;display:block;letter-spacing:-.02em}
+.seller-card summary b {font-size:17px;margin-bottom:3px}
+.seller-card .coverage-line {border-radius:8px;background:#ffffff16;height:4px;overflow:hidden;margin:12px 0 0}
+.coverage-line>div {height:100%;background:#a5dbbf}
+.seller-item {padding:14px 0;align-items:flex-start;text-decoration:none;min-height:48px}
+.seller-item b {font-size:15px}
+.seller-item+.seller-item,.postage,.edition-row,.choice-cut {border-top:1px solid #ffffff17}
+.seller-item .matched-title,.edition-price.less,.save-caption {color:#bde6d0}
+.seller-item>span+span {flex:none;padding-top:1px}
+.postage {padding-top:13px;align-items:flex-end;flex-wrap:wrap;gap:6px}
+#sellerPanel .postage label {font-size:13px;margin:0;max-width:126px}
+#sellerPanel .postage input {display:block;padding:9px 11px;margin-top:5px;min-height:44px}
+.postage output {min-height:44px;display:flex;align-items:center;color:#e2e2e3;font-size:14px}
+#sellerPanel #otherShops {margin-top:0;padding:4px 0}
+#otherShops summary {font-size:14px;color:#bde6d0;padding:13px 0}
+#sellerName {min-width:0;flex:1}
+#sellerForm .pill {flex:none;min-width:76px;font-size:14px}
+.seller-card .seller-item .matched-title {color:#bde6d0}
+.seller-page {font-size:13px;gap:6px;border-bottom:1px solid #ffffff12}
+.seller-page span {flex:1}
+.seller-page .buy-action:last-child {width:36px;font-size:20px;justify-content:center}
+#sellerMessage:empty {display:none}
+.compare-vinyl .buy-note {margin:14px 0}
+.choice-cut {display:flex;width:100%;padding:10px 0}
+.edition-row {padding:14px 0}
+.edition-kind {color:#c6c6c9}
+.edition-title {display:block;color:#fff;font-size:16px;font-weight:500;text-decoration:none;margin:3px 0}
+.edition-price {font-size:14px;flex:none;width:max-content;max-width:41%;min-height:44px;display:flex;align-items:center;text-align:right;text-underline-offset:4px;text-decoration-color:#ffffff55}
+.same-cut {margin:11px 0 9px;color:#bde6d0;font-weight:500}
+.save-caption {background:#182c22;border-radius:12px;padding:13px 15px;margin-top:19px;font-size:16px}
+.manual-search {display:flex;margin-top:5px}
+@media (max-width:370px) {
+  .seller-card summary b {font-size:15px}
+  .seller-card summary span span {font-size:12px}
+  .seller-card summary {gap:6px}
+}

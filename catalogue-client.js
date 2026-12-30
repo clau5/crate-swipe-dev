@@ -8,6 +8,9 @@ export class CatalogueClient {
   }
   get count() { return this.api.count || 0; }
   get(path, priority) {
+    if (/^\/marketplace\/stats\/[1-9]\d*\?curr_abbr=EUR$/.test(path) ||
+        /^\/users\/[a-z0-9][a-z0-9_.-]{0,49}\/inventory\?status=For%20Sale&per_page=100&page=[1-9]\d*$/.test(path))
+      return this.api.get(path,priority);
     if (path.startsWith('/database/search?') || /^\/releases\/[1-9]\d*$/.test(path)) return this.api.get(path,priority);
     return Promise.reject(Error('Unsupported catalogue request'));
   }
