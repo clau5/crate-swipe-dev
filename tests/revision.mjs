@@ -99,6 +99,9 @@ try {
   assert.match(await row.locator('.record-copy').innerText(),/Checks And Balances[\s\S]*Liked · Second thoughts/);
   await p.locator('[data-library="session"]').tap();
   await p.locator('[data-library="vinyl"]').tap();
+  // The new tab mounts fresh rows with content-visibility: auto. Wait for
+  // the cached badge to render before reading its visible text.
+  await row.locator('.score').waitFor({state:'visible'});
   assert.equal(await row.locator('.score').innerText(),'50%');
   assert.equal(inventory.length,firstLookups);
   console.log('PASS on-demand checks only, shared layout, partial coverage and cached results');
