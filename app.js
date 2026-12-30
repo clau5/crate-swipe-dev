@@ -458,6 +458,7 @@ function makeCard(song,lazy) {
   const el = document.createElement('section'); el.className = 'card'; el.setAttribute('aria-label',song.trackTitle || song.videoTitle);
   el.innerHTML = `<div class="composition"><button class="release-meta" aria-label="Explore ${esc(song.releaseTitle)}"><b>${esc(song.releaseTitle)}</b><span>${esc([song.label,song.year,song.country].filter(Boolean).join(' · '))}</span></button><div class="cover-stage"><div class="art">${artHTML(song,lazy?'lazy':'eager',true)}</div></div></div>`;
   el.dataset.release=song.releaseId;el.dataset.video=song.vid;
+  el.dataset.startTrack=trackKey(song);
   wireArt(el.querySelector('.art'));
   el.querySelector('.release-meta').onclick = event => { event.stopPropagation(); openRelease(playing.song||song); };
   let lastTap = 0, tapTimer;
@@ -554,6 +555,7 @@ function renderReview(song){
   const card=root.firstElementChild;
   if(card?.dataset.release===String(song.releaseId)){
     card.dataset.video=song.vid;
+    card.dataset.startTrack=trackKey(playing.list[playing.index]||song);
     card.setAttribute('aria-label',song.trackTitle||song.videoTitle);
   }else root.replaceChildren(makeCard(song,false));
 }
@@ -578,7 +580,11 @@ function activeCard(){
   return reviewOpen?$('#review').firstElementChild:cards[active]?.el;
 }
 function renderCuts(){
-  activeCard()?.classList.toggle('multi-cut',currentCuts.length>1);
+  const card=activeCard();
+  if(!card)return;
+  card.classList.toggle('multi-cut',currentCuts.length>1);
+  // Re-align if a pending availability check changed the number of cuts.
+  turnRecord(card,currentCuts,card.dataset.video);
 }
 function refreshCuts(){
   const song=playing.song;
@@ -606,8 +612,9 @@ function refreshCuts(){
     }
   }).catch(()=>{if(id===cutGeneration){currentCuts=[song];renderCuts();}});
 }
-function switchCut(song,dir=1){
+function switchCut(song,dir,cuts){
   if(!song||currentModal)return;
+  turnRecord(activeCard(),cuts,song.vid,dir);
   if(playing.source==='feed'){
     if(!cards[active])return;
     cards[active].song=song;
@@ -616,14 +623,13 @@ function switchCut(song,dir=1){
     activate(active);
   }else play(song,playing.source,playing.list,playing.index);
   playing.sideways=dir;
-  turnRecord(activeCard(),dir);
 }
 function stepCut(dir){
   if(!playing.song||currentModal)return;
   const cuts=currentCuts.filter(s=>!blocked(s.vid));
   if(cuts.length<2)return notify(!currentCuts.length?'Checking tracks…':'Only one playable track on this record.',2000);
   const i=cuts.findIndex(s=>s.vid===playing.song.vid);
-  switchCut(cuts[(i+dir+cuts.length)%cuts.length],dir);
+  switchCut(cuts[(i+dir+cuts.length)%cuts.length],dir,cuts);
 }
 // Only a locked vertical gesture may move the feed. Shift the visible
 // compositions during the drag, keeping scroll snap and the observer still.
@@ -844,9 +850,10 @@ function onError(k, event) {
   if (!deadIds.has(vid)) stats.dead++;
   deadIds.add(vid); videoAvailability.remember(vid, false); saveStats(); loaded[k] = null;
   if(playing.song?.vid===vid && !currentModal && !shareGate && playing.sideways){
-    const alternative=currentCuts.find(s=>!blocked(s.vid));
+    const remaining=currentCuts.filter(s=>!blocked(s.vid));
+    const alternative=remaining[0];
     if(alternative && (playing.source==='feed'||playing.list[playing.index]?.vid!==vid)){
-      switchCut(alternative,-playing.sideways);notify('Video unavailable. Playing another track on this record.',2800);return;
+      switchCut(alternative,-playing.sideways,remaining);notify('Video unavailable. Playing another track on this record.',2800);return;
     }
   }
   const failedFeed = playing.source === 'feed' && playing.song?.vid === vid;

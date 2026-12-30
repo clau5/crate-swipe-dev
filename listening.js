@@ -49,11 +49,24 @@ export function swipeStep(axis,x,y,elapsed){
   const threshold=axis==='x'?(quick?12:18):(quick?30:42);
   return Math.abs(delta)>=threshold?-Math.sign(delta):0;
 }
-const turn=30;
-export function turnRecord(card,dir){
-  if(!card)return;
-  const angle=(parseFloat(card.style.getPropertyValue('--cut-turn'))||0)+dir*turn;
-  card.style.setProperty('--cut-turn',angle+'deg');
+// The first track heard on this card is twelve o'clock, even on a B-side.
+// Choose the equivalent angle nearest the intended step, so crossing twelve
+// keeps going in the swipe direction, including on two-track records.
+export function turnRecord(card,cuts,vid,dir=0){
+  if(!card || !cuts.length)return;
+  const index=cuts.findIndex(s=>s.vid===vid);
+  if(index<0)return;
+  let start=cuts.findIndex(s=>trackKey(s)===card.dataset.startTrack);
+  if(start<0){
+    // The original upload may have become unavailable.
+    card.dataset.startTrack=trackKey(cuts[index]);
+    start=index;
+  }
+  const previous=parseFloat(card.style.getPropertyValue('--cut-turn'))||0;
+  const position=(index-start)*360/cuts.length;
+  const expected=cuts.length>1 ? previous+dir*360/cuts.length : previous;
+  const angle=position+360*Math.round((expected-position)/360);
+  if(angle!==previous)card.style.setProperty('--cut-turn',angle+'deg');
 }
 export function installSwipes(root,{horizontal,beginVertical,getCard}){
   let drag=null, suppressUntil=0;

@@ -27,7 +27,7 @@ For a deterministic, credential-free local demo, open [the local demo](http://12
 ## How it works
 
 - Add genres and styles using the pickers. Mix rotates through selected values. All selected requires every selected tag in that group. Year, country and label still apply. The label picker shows recent entries and Discogs suggestions, with free text available.
-- Swipe vertically for another record. Flick the cover sideways to cycle through playable tracks in order. The record turns 30 degrees per track. Each gesture stays on the first clear axis until you lift your finger. Tap the release name above the record for the full tracklist. Tap the cover to pause or play and use the slider to seek.
+- Swipe vertically for another record. Flick the cover sideways to cycle through playable tracks in order. The first track you hear sits upright. Each step turns the record by one full turn divided by the number of playable tracks, so returning to that track restores the upright cover. Each gesture stays on the first clear axis until you lift your finger. Tap the release name above the record for the full tracklist. Tap the cover to pause or play and use the slider to seek.
 - As a guest, hearts save individual finds on this browser. Shared-account copies are best effort; removing a guest find never removes a shared want.
 - Add your own token from **This session** to merge your guest finds into your own wantlist. Failed saves stay available for retry.
 - Open the stack for **Session** and **Shop locally**. Play the session or start at a track. A vertical swipe follows your likes, a sideways swipe previews the record. Back to discovery restores the previous feed and time. Recently played keeps the last 20 distinct tracks in this browser.

@@ -45,13 +45,13 @@ try {
     const start=[0,'A1',0,0,true];
     assert.deepEqual(await swipe([[10,10],[66,67]]),start);
     assert.deepEqual(await swipe([[-9,1],[-29,-105]],'pointercancel'),start);
-    assert.deepEqual(await swipe([[-10,1],[-18,-185]]),[0,'B1',0,30,true]);
+    assert.deepEqual(await swipe([[-10,1],[-18,-185]]),[0,'B1',0,180,true]);
     assert.deepEqual(await swipe([[9,0],[20,3]]),start);
     assert.deepEqual(await swipe([[1,-12],[100,-64]],'pointercancel'),start);
     assert.deepEqual(await swipe([[1,-12],[133,-51]]),[1,'A1',1,0,false]);
     assert.deepEqual(await swipe([[1,15],[-150,50]]),[0,'A1',0,0,false]);
     await page.waitForSelector('#feed .card:first-child.multi-cut');
-    assert.deepEqual(await swipe([[-21,1],[-170,4]]),[0,'B1',0,30,true]);
+    assert.deepEqual(await swipe([[-21,1],[-170,4]]),[0,'B1',0,180,true]);
   });
   await check('one turn on release, no zoom, no change of center when the title wraps',async()=>{
     await page.emulateMedia({reducedMotion:'no-preference'});
@@ -87,7 +87,7 @@ try {
     assert.deepEqual(result.after,result.before);
     assert.equal(result.during,0);
     assert.deepEqual(result.changes,['transform']);
-    assert.ok(Math.abs(result.scale-1)<.00001 && result.angle>0 && result.angle<30);
+    assert.ok(Math.abs(result.scale-1)<.00001 && result.angle>0 && result.angle<180);
   });
   await check('unavailable videos are filtered before their cards enter the feed',async()=>{
     await open('fixture=1&unavailable=aaaaaaaaaaa,bbbbbbbbbbb');

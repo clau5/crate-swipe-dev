@@ -1,10 +1,45 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {releaseRows,nextSlot,swipeAxis,swipeStep,recentWith} from '../listening.js';
+import {releaseRows,nextSlot,swipeAxis,swipeStep,recentWith,turnRecord} from '../listening.js';
 import {songs,releases} from './fixture.js';
 import {Explorer,searchLanes,strictMatch} from '../core.js';
 import {createLookup,songRecord} from '../shop-lookup.js';
 const rel=releases.get(1001),a=songs[0],b=songs[1];
+function record(){
+  const style={getPropertyValue:k=>style[k],setProperty:(k,v)=>{style[k]=v;}};
+  const card={style,dataset:{}};
+  return (cuts,index,dir=0)=>{
+    turnRecord(card,cuts,cuts[index]?.vid,dir);
+    return parseFloat(style['--cut-turn'])||0;
+  };
+}
+test('one full turn per cycle in either direction, starting anywhere on the release',()=>{
+  for(const n of [2,3,4,6,7,11]){
+    const cuts=Array.from({length:n},(_,i)=>({vid:String(i),releaseId:1}));
+    for(const dir of [-1,1]){
+      const step=record(), start=Math.floor(n/2);
+      assert.equal(step(cuts,start),0);
+      for(let k=1;k<=n*5;k++){
+        const index=(start+dir*(k%n)+n)%n;
+        const angle=step(cuts,index,dir);
+        assert.ok(Math.abs(angle-dir*k*360/n)<1e-9);
+        assert.equal(step(cuts,index),angle,'a redraw must not add another turn');
+        if(index===start)assert.equal(angle,dir*360*(k/n));
+      }
+    }
+  }
+});
+test('changes to playable tracks preserve the original upright track',()=>{
+  const cuts=['a','b','c','d'].map(vid=>({vid,releaseId:1})), step=record();
+  assert.equal(step(cuts,1),0);
+  assert.equal(step(cuts,2,1),90);
+  cuts.pop();
+  assert.equal(step(cuts,2),120);
+  assert.equal(step(cuts,1,-1),0);
+  assert.equal(step(cuts,0,-1),-120);
+  assert.equal(step(cuts,1,1),0);
+  assert.equal(step([cuts[1]],0,1),0);
+});
 test('order by tracklist, skip duplicate, blocked, and non-embeddable videos',()=>{
   const [v,w]=rel.videos;
   const rows=releaseRows({...rel,tracklist:[...rel.tracklist,{title:'Unavailable',position:'B2'}],
