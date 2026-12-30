@@ -12,8 +12,7 @@ export const releases = new Map(songs.map(s=>[s.releaseId,{
     {title:s.artist+' - Second thoughts',uri:'https://www.youtube.com/watch?v=eeeeeeeeeee',duration:260,embed:true}]
 }]));
 // Only enabled by the local shopping flow tests.
-function buyingResponse(path) {
-  if(path.startsWith('/database/search?')){
+function setupBuyingReleases() {
     const sample=releases.get(1001);
     const alt={...sample,id:3001,year:2025,title:'Midnight Sampler',artists:[{name:'Various'}],
       formats:[{name:'Vinyl',descriptions:['Compilation']}],
@@ -21,6 +20,9 @@ function buyingResponse(path) {
       labels:[{name:'Archive',catno:'LATE25'}],videos:[]};
     releases.set(3001,alt);
     releases.set(3002,{...alt,id:3002,title:'Different mix',tracklist:[{...alt.tracklist[0],title:'Tried and true (Dub)'}]});
+}
+function buyingResponse(path) {
+  if(path.startsWith('/database/search?')){
     return {results:[3001,3002].map(id=>({id,type:'release',format:['Vinyl']})),pagination:{pages:1}};
   }
   if(path.startsWith('/marketplace/stats/'))return {num_for_sale:4,lowest_price:{currency:'EUR',value:path.includes('/3001?')?7:29}};
@@ -34,6 +36,7 @@ function buyingResponse(path) {
   }
 }
 export function createAPI(params) {
+  if(params.has('buying'))setupBuyingReleases();
   let wanted = new Map(JSON.parse(localStorage.getItem('crate_fixture_remote')||'[]'));
   const notes = JSON.parse(localStorage.getItem('fixtureNotes') || '{}');
   const calls = [], failed = new Set();

@@ -18,7 +18,8 @@ export function setupBuying({el,button,storage,get,lookup,rows,isCurrent}){
   const state=(row,t)=>catalogue.state(t,source(row,t));
   const alternatives=(t,id)=>catalogue.state(t,id)?.choices||[];
   let frame,selected,active=false,job,started=false,failed=0,done=0,total=0,date='',lastSet='';
-  let touched=false;
+  const moreCuts=$('#moreCuts');
+  let touched=false,batch;
   function schedule(){
     if(frame || !isCurrent())return;
     frame=requestAnimationFrame(()=>{
@@ -135,7 +136,7 @@ export function setupBuying({el,button,storage,get,lookup,rows,isCurrent}){
   const currentSet=list=>JSON.stringify(list.map(r=>[signature(r),r.likes.map(t=>alternatives(t,source(r,t)).length)]));
   const live=task=>active && job===task && isCurrent();
   function pause(){
-    active=false;job=null;
+    active=false;job=null;batch=null;
     for(const entry of extra.values())entry.loading=false;
   }
   function show(){
@@ -184,6 +185,28 @@ export function setupBuying({el,button,storage,get,lookup,rows,isCurrent}){
     }catch{if(live(task))failed=total;}
     finally{if(live(task)){job=null;schedule();}}
   }
+  // Older session and wantlist likes may predate automatic alternate lookup.
+  function unchecked(list){
+    const cuts=[];
+    for(const r of list)for(const t of r.likes){
+      if(!searchable(t))continue;
+      const result=state(r,t);
+      if(!result?.loading && (!result?.page || result.error))cuts.push([t,source(r,t)]);
+    }
+    return cuts;
+  }
+  moreCuts.onclick=async()=>{
+    if(batch){batch=null;schedule();return;}
+    const queue=unchecked(eligible()).slice(0,10);
+    const task=batch={done:0,total:queue.length};schedule();
+    for(const [t,id] of queue){
+      if(!active || task!==batch || !isCurrent())return;
+      await catalogue.search(t,id,{background:true});
+      task.done++;schedule();
+      if(catalogue.state(t,id)?.error)break;
+    }
+    if(task===batch){batch=null;schedule();}
+  };
   function sellerCard(g,n,length){
     const panel=el('details',null,'seller-card');
     panel.open=expanded.has(g.key) || (!touched && n===0);
@@ -232,6 +255,10 @@ export function setupBuying({el,button,storage,get,lookup,rows,isCurrent}){
     if(!job && started && lastSet && currentSet(list)!==lastSet && !failed && done===total){
       scanLocal();return;
     }
+    const left=unchecked(list).length;
+    moreCuts.hidden=only || (!batch && (!left || !!job));
+    moreCuts.textContent=batch?'Pause other vinyl · '+batch.done+' / '+batch.total:
+      'Check other vinyl for '+count(Math.min(10,left),'like')+(left>10?' ('+left+' left)':'');
     const target=targets(list,alternatives,only);
     const offers=[];
     for(const row of list){
@@ -303,7 +330,7 @@ export function setupBuying({el,button,storage,get,lookup,rows,isCurrent}){
     moreSeller(extra.get(name));
   };
   scan.onclick=()=>scanLocal(done===total && !failed);
-  exact.onchange=schedule;
+  exact.onchange=()=>{if(exact.checked)batch=null;schedule();};
   return {open,show,pause,warm,badge,update:schedule,isOpen:()=>dialog.open,
     dispose(){pause();dialog.remove();matches.replaceChildren();$('#sellerPages').replaceChildren();form.reset();
       note.textContent='';status.textContent='';exact.checked=false;expanded.clear();badges.clear();}};

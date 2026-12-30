@@ -114,6 +114,7 @@ const cache = {
 
 function show(dialog) {
   if (currentModal === dialog) return;
+  if ($('#status .vinyl-cta'))notify('',0);
   if (currentModal) hide({restorePlayback:false,returnSetup:false});
   opener = document.activeElement;
   currentModal = dialog; $('#review').inert=true;
@@ -139,6 +140,7 @@ function hide(options) {
     hide({restorePlayback:false,returnSetup:false}); show(back); return;
   }
   const old = currentModal; if (!old) return;
+  if ($('#status .vinyl-cta'))notify('',0);
   currentModal = null; old.close(); $('#review').inert=false;
   cancelScrub();
   $('#pA').inert = false;
@@ -1019,7 +1021,8 @@ async function like(song) {
   if (target.error) notify(target.error,10000);
   if(result?.adding && !target.error){
     library.justLiked(song);
-    const find=document.createElement('button');find.textContent='Other vinyl';
+    const find=document.createElement('button');find.textContent='Other vinyl';find.className='vinyl-cta';
+    positionOfferPrompt();
     find.onclick=()=>{if(model===owner)library.otherVinyl(song);};
     $('#status').append(find);
   }
@@ -1059,7 +1062,12 @@ function syncGeometry() {
   document.documentElement.style.setProperty('--player-center-y',center+'px');
   document.documentElement.style.setProperty('--player-art-size',size+'px');
 }
+function positionOfferPrompt(){
+  const top=$('#dock').getBoundingClientRect().top;
+  $('#status').style.setProperty('--above-player',Math.max(12,innerHeight-top+8)+'px');
+}
 new ResizeObserver(() => {
+  if($('#status .vinyl-cta'))positionOfferPrompt();
   // Only an open sheet needs to track the live height of the controls.
   if (currentModal?.contains($('#dock'))) currentModal.style.setProperty('--panel-dock',$('#dock').offsetHeight+'px');
 }).observe($('#dock'));
