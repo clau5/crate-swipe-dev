@@ -1,3 +1,4 @@
+import {assertNoStock} from './stock-browser.js';
 // End-to-end checks against the localhost fixture only. No real credentials or remote writes.
 import assert from 'node:assert/strict';
 import {mkdir, writeFile} from 'node:fs/promises';
@@ -25,6 +26,69 @@ async function check(name,fn){await fn();results.push(name);console.log('PASS '+
 async function open(query='fixture=1') {await page.goto(base+'/?'+query);await page.waitForFunction(()=>!!window.crateFixture?.playing.song);await page.evaluate(()=>document.fonts.ready);}
 async function calls(){return page.evaluate(()=>window.crateFixture.api.calls.filter(c=>c.method!=='GET'));}
 try {
+  await check('short sideways drags turn the same record, vertical drags only change releases',async()=>{
+    await open();
+    await page.waitForSelector('#feed .card:first-child.multi-cut');
+    assert.equal(await page.locator('#activity,.cut-nav,#dots').count(),0);
+    const swipe=(points,end='pointerup')=>page.evaluate(({points,end})=>{
+      const feed=document.querySelector('#feed'), fx=window.crateFixture;
+      const card=()=>feed.children[fx.active];
+      const art=card().querySelector('.art');
+      const send=(type,[x,y])=>art.dispatchEvent(new PointerEvent(type,{bubbles:true,
+        pointerType:'touch',pointerId:8,isPrimary:true,clientX:180+x,clientY:360+y}));
+      send('pointerdown',[0,0]);
+      for(const delta of points)send('pointermove',delta);
+      send(end,points.at(-1));
+      return [fx.active,fx.playing.song.position,Math.round(feed.scrollTop/feed.clientHeight),
+        parseFloat(card().style.getPropertyValue('--cut-turn'))||0,card().contains(art)];
+    },{points,end});
+    const start=[0,'A1',0,0,true];
+    assert.deepEqual(await swipe([[10,10],[66,67]]),start);
+    assert.deepEqual(await swipe([[-9,1],[-29,-105]],'pointercancel'),start);
+    assert.deepEqual(await swipe([[-10,1],[-18,-185]]),[0,'B1',0,180,true]);
+    assert.deepEqual(await swipe([[9,0],[20,3]]),start);
+    assert.deepEqual(await swipe([[1,-12],[100,-64]],'pointercancel'),start);
+    assert.deepEqual(await swipe([[1,-12],[133,-51]]),[1,'A1',1,0,false]);
+    assert.deepEqual(await swipe([[1,15],[-150,50]]),[0,'A1',0,0,false]);
+    await page.waitForSelector('#feed .card:first-child.multi-cut');
+    assert.deepEqual(await swipe([[-21,1],[-170,4]]),[0,'B1',0,180,true]);
+  });
+  await check('one turn on release, no zoom, no change of center when the title wraps',async()=>{
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await open();
+    await page.waitForSelector('#feed .card:first-child.multi-cut');
+    const result=await page.evaluate(()=>{
+      const $=s=>document.querySelector(s);
+      const art=$('.card .art'), face=art.querySelector('.record-face');
+      const geometry=()=>{
+        const {x,y,width,height}=art.getBoundingClientRect();
+        return [x,y,width,height,$('#artist').getBoundingClientRect().y,$('#seek').getBoundingClientRect().y];
+      };
+      const before=geometry(), line=$('#track').offsetHeight;
+      const send=(type,x)=>art.dispatchEvent(new PointerEvent(type,{bubbles:true,
+        pointerId:9,isPrimary:true,pointerType:'touch',clientX:x,clientY:360}));
+      send('pointerdown',180);
+      send('pointermove',169);
+      send('pointermove',145);
+      const during=face.getAnimations().length;
+      send('pointerup',145);
+      $('#track').textContent='Return to Base (Late Night Mix)';
+      const animations=face.getAnimations();
+      const turn=animations[0];
+      turn.pause();
+      turn.currentTime=turn.effect.getTiming().duration/2;
+      const m=new DOMMatrix(getComputedStyle(face).transform);
+      return {before,after:geometry(),lines:$('#track').offsetHeight/line,during,
+        changes:animations.map(a=>a.transitionProperty),scale:Math.hypot(m.a,m.b),
+        angle:Math.atan2(m.b,m.a)*180/Math.PI};
+    });
+    await page.emulateMedia({reducedMotion:'reduce'});
+    assert.equal(result.lines,2);
+    assert.deepEqual(result.after,result.before);
+    assert.equal(result.during,0);
+    assert.deepEqual(result.changes,['transform']);
+    assert.ok(Math.abs(result.scale-1)<.00001 && result.angle>0 && result.angle<180);
+  });
   await check('unavailable videos are filtered before their cards enter the feed',async()=>{
     await open('fixture=1&unavailable=aaaaaaaaaaa,bbbbbbbbbbb');
     assert.equal(await page.locator('.card').count(),2);
@@ -127,7 +191,7 @@ try {
     await page.waitForFunction(()=>window.crateFixture.active===2);
     assert.equal(await page.evaluate(()=>window.crateFixture.players[0].vid),'ccccccccccc');
     // Switching to Run in the filters sheet keeps the song and the dig, and hands the player a queue.
-    await page.locator('#chip').click();await page.locator('#playMode').selectOption('run');
+    await page.locator('#chip').click();await page.locator('#prefs summary').click();await page.locator('#playMode').selectOption('run');
     await page.waitForFunction(()=>window.crateFixture.players[0].getPlaylist()?.[0]==='ccccccccccc');
     assert.equal(await page.evaluate(()=>window.crateFixture.active),2);
     assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('dx_opts')).playMode),'run');
@@ -268,8 +332,9 @@ try {
   await check('reference screen geometry and local assets',async()=>{
     assert.equal(await page.locator('#track').innerText(),'Tried and true');
     const cover=await page.locator('.card .art').first().boundingBox(),bar=await page.locator('#bar').boundingBox(),dock=await page.locator('#dock').boundingBox();
-    assert.equal(cover.width,300);assert.ok(Math.abs(cover.x-52)<1);assert.ok(Math.abs(cover.y-271)<2,JSON.stringify(cover));
-    assert.ok(Math.abs(bar.y-39)<1);assert.ok(Math.abs(dock.y-701)<2,JSON.stringify(dock));
+    // Two lines of title space keep both controls and artwork still on a track change.
+    assert.equal(cover.width,300);assert.ok(Math.abs(cover.x-52)<1);assert.ok(Math.abs(cover.y-260)<2,JSON.stringify(cover));
+    assert.ok(Math.abs(bar.y-39)<1);assert.ok(Math.abs(dock.y-679)<2,JSON.stringify(dock));
     // 3.1.1: circular cover, smaller handset type, tight 300px-blur glow sitting slightly above the cover's centre.
     const look=await page.evaluate(()=>{const cs=e=>getComputedStyle(document.querySelector(e));const b=document.querySelector('#backdrop').getBoundingClientRect();
       return {radius:cs('.card .art').borderRadius,artist:cs('#dock .artist').fontSize,track:cs('#dock .track').fontSize,blur:cs('#backdrop').filter,glow:{w:b.width,h:b.height,cy:b.y+b.height/2}};});
@@ -292,16 +357,18 @@ try {
     await page.locator('#feed').evaluate(el=>el.scrollTop=874);await page.waitForFunction(()=>window.crateFixture.active===1);
     await page.locator('#sessionButton').click();await page.locator('[data-play="0"]').focus();await page.locator('[data-play="0"]').press('Enter');
     await page.waitForFunction(()=>window.crateFixture.playing.source==='session');
-    assert.equal(await page.evaluate(()=>document.activeElement.hasAttribute('data-play')),true);
+    assert.equal(await page.evaluate(()=>document.activeElement.id==='review'),true);
     assert.equal(await page.locator('#track').innerText(),'Tried and true');assert.match(await page.locator('#youtube').getAttribute('href'),/aaaaaaaaaaa/);
     await page.evaluate(()=>window.crateFixture.players.find(p=>p.getPlayerState()===1)?.emitState(0));
     assert.equal(await page.evaluate(()=>window.crateFixture.active),1);
-    await page.locator('#closeSession').click();assert.equal(await page.locator('#track').innerText(),'A quiet place');
+    await page.locator('#returnDig').click();assert.equal(await page.locator('#track').innerText(),'A quiet place');
     assert.equal((await calls()).length,1);
   });
   await check('session survives reload and changed filters',async()=>{
     await page.reload();await page.waitForFunction(()=>!!window.crateFixture);await page.locator('#sessionButton').click();assert.equal(await page.locator('[data-play]').count(),1);
     await page.locator('#closeSession').click();await page.locator('#chip').click();await page.locator('#style').fill('House');await page.locator('#goBtn').click();
+    await page.locator('#pick').waitFor({state:'hidden'});
+    assert.match(await page.locator('#chip').innerText(),/House/);
     await page.locator('#sessionButton').click();assert.equal(await page.locator('[data-play]').count(),1);await page.locator('#closeSession').click();
   });
   await check('release replay updates the playing identity and YouTube link',async()=>{
@@ -321,12 +388,14 @@ try {
     await open('fixture=1&fail=add');await page.locator('#heart').click();await page.waitForFunction(()=>!!window.crateFixture.model.error);
     assert.equal(await page.locator('#heart').getAttribute('aria-pressed'),'false');assert.equal(await page.evaluate(()=>window.crateFixture.model.session.items.length),0);
     await page.locator('#heart').click();await page.waitForFunction(()=>window.crateFixture.model.session.items.length===1);
+    await assertNoStock(page);
     await open('fixture=1&fail=remove');await page.locator('#sessionButton').click();await page.locator('[data-remove="0"]').click();await page.waitForFunction(()=>!!window.crateFixture.model.error);
     assert.equal(await page.locator('[data-remove]').count(),1);await page.locator('[data-remove="0"]').click();await page.waitForFunction(()=>window.crateFixture.model.session.items.length===0);
     assert.equal(await page.locator('[data-remove]').count(),0);await page.locator('#closeSession').click();
   });
   await check('failed wantlist refresh preserves session and can recover',async()=>{
     await page.locator('#heart').click();await page.waitForFunction(()=>window.crateFixture.model.session.items.length===1);
+    await assertNoStock(page);
     await open('fixture=1&fail=refresh');await page.locator('#sessionButton').click();assert.equal(await page.locator('[data-play]').count(),1);
     assert.equal(await page.locator('[data-remove]').isDisabled(),true);await page.locator('#retryWants').click();await page.waitForFunction(()=>window.crateFixture.model.health==='ready');
     assert.equal(await page.locator('[data-remove]').isDisabled(),false);await page.locator('#closeSession').click();
@@ -373,19 +442,19 @@ try {
     assert.equal(await page.locator('.card').first().locator('.art img').count(),0);
     assert.match(await page.locator('#matchWarning').innerText(),/unmatched/);await page.screenshot({path:output+'/missing-artwork.png'});
   });
-  await check('double-tap and keyboard likes use the same immediate record toggle',async()=>{
-    const before=await page.evaluate(()=>window.crateFixture.model.has(window.crateFixture.playing.song));
+  await check('double-tap and keyboard likes use the same immediate track toggle',async()=>{
+    const before=await page.evaluate(()=>window.crateFixture.model.liked(window.crateFixture.playing.song));
     const count=(await calls()).length;
     await page.locator('.card .art').first().dblclick();
-    await page.waitForFunction(expected=>window.crateFixture.model.has(window.crateFixture.playing.song)!==expected,before);
+    await page.waitForFunction(expected=>window.crateFixture.model.liked(window.crateFixture.playing.song)!==expected,before);
     assert.equal((await calls()).length,count+1);
     await page.locator('body').click({position:{x:8,y:8}});await page.keyboard.press('l');
-    await page.waitForFunction(expected=>window.crateFixture.model.has(window.crateFixture.playing.song)===expected,before);
+    await page.waitForFunction(expected=>window.crateFixture.model.liked(window.crateFixture.playing.song)===expected,before);
     assert.equal((await calls()).length,count+2);
   });
   await check('production entry: connect, discover, like, reload, replay and remove with mocked endpoints',async()=>{
     const isolated=await browser.newContext({viewport:{width:402,height:874},reducedMotion:'reduce'}), live=await isolated.newPage();
-    live.setDefaultTimeout(15000); const remote=new Map(),writes=[];let releaseRequests=0,retrying=false;
+    live.setDefaultTimeout(15000); const remote=new Map(),notes=new Map(),writes=[];let releaseRequests=0,retrying=false;
     live.on('pageerror',pageError);
     await live.route('**/*',async route=>{
       const request=route.request(),url=new URL(request.url());
@@ -401,10 +470,13 @@ try {
         if (++releaseRequests===2) {retrying=true;return route.fulfill({status:429,contentType:'application/json',body:'{}'});}
         body=releases.get(Number(url.pathname.split('/').at(-1)));
       }
-      else if(request.method()==='GET' && url.pathname.includes('/wants')) body={pagination:{pages:1},wants:[...remote].map(([id,master_id])=>({id,basic_information:{master_id}}))};
+      else if(request.method()==='GET' && url.pathname.includes('/wants/')) {
+        const id=Number(url.pathname.split('/').at(-1)); body={id,notes:notes.get(id)};
+      }
+      else if(request.method()==='GET' && url.pathname.includes('/wants')) body={pagination:{pages:1},wants:[...remote].map(([id,master_id])=>({id,notes:notes.get(id),basic_information:{master_id}}))};
       else if(['PUT','DELETE'].includes(request.method()) && url.pathname.includes('/wants/')) {
         const id=Number(url.pathname.split('/').at(-1));writes.push(request.method());
-        if(request.method()==='PUT')remote.set(id,releases.get(id).master_id);else remote.delete(id);body={};
+        if(request.method()==='PUT'){notes.set(id,request.postDataJSON().notes);remote.set(id,releases.get(id).master_id);}else remote.delete(id);body={};
       } else throw Error('Unexpected mock request '+request.method()+' '+url.pathname);
       return route.fulfill({contentType:'application/json',headers:{'Access-Control-Allow-Origin':'*'},body:JSON.stringify(body)});
     });
@@ -416,8 +488,9 @@ try {
       for(let i=0;i<50&&!retrying;i++) await live.waitForTimeout(100);
       assert.equal(retrying,true);assert.doesNotMatch(await live.locator('#status').innerText(),/retrying|interrupted|rate limit/i);
       await live.locator('#heart').click();await live.waitForFunction(()=>document.querySelector('#heart').getAttribute('aria-pressed')==='true');
-      assert.deepEqual(writes,['PUT']);await live.reload();await live.locator('#sessionButton').click();await live.locator('[data-play="0"]').waitFor();
-      await live.locator('[data-play="0"]').click();await live.locator('[data-remove="0"]:not(:disabled)').waitFor();await live.locator('[data-remove="0"]').click();
+      assert.deepEqual(writes,['PUT']);await assertNoStock(live);await live.reload();await live.locator('#sessionButton').click();await live.locator('[data-play="0"]').waitFor();
+      await assertNoStock(live);
+      await live.locator('[data-play="0"]').click();await live.locator('#sessionButton').click();await live.locator('[data-remove="0"]:not(:disabled)').waitFor();await live.locator('[data-remove="0"]').click();
       await live.waitForFunction(()=>document.querySelectorAll('[data-remove]').length===0);assert.deepEqual(writes,['PUT','DELETE']);
     } finally {await isolated.close();}
   });

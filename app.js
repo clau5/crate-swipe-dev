@@ -1,5 +1,8 @@
-import {GENRES, STYLES, Explorer, Discogs, primaryPick, chooseNext, adaptiveGap, poolVariety, flattenTracks, matchTrack, ytId, artistString, releaseToSongs, slimRelease} from './core.js';
-import {SessionDiscoveries, GuestDiscoveries, guestStatus, trackKey} from './session.js';
+import {releaseRows,recentWith,nextSlot,installSwipes,turnRecord} from './listening.js';
+import {setupFilters} from './filters.js';
+import {setupLibrary} from './library-view.js';
+import {Explorer, searchLanes, Discogs, primaryPick, chooseNext, adaptiveGap, poolVariety, artistString, slimRelease} from './core.js';
+import {SessionDiscoveries, GuestDiscoveries, guestStatus, trackKey, wantRecord} from './session.js';
 import {VideoAvailability} from './video-availability.js';
 import {CatalogueClient} from './catalogue-client.js';
 import {sharedCatalogueToken} from './config.js';
@@ -25,7 +28,7 @@ let api, accountAPI, model, guestSession, explorer, fixtureData, connecting = fa
 const discoveryClient = {get:(...args)=>api.get(...args)};
 let videoAvailability = new VideoAvailability({storage});
 let feedGeneration = 0, recoveringAt = null, discoveryError = false, guestServiceUnavailable = false, lastDiscoveryNotice = 0;
-let pool = [], reserve = [], cards = [], active = -1, gap = 15, buffer = 30;
+let mixed=false, pool = [], cards = [], active = -1, gap = 15, buffer = 30;
 let currentModal = null, returnPlayback = null, setupReturn = null, noticeTimer, opener;
 let releaseSong = null;
 let playing = {source:'feed', song:null, list:[], index:-1};
@@ -55,6 +58,19 @@ function notify(message, duration = 6000) {
   clearTimeout(noticeTimer); $('#status').textContent = message;
   if (duration) noticeTimer = setTimeout(() => { $('#status').textContent = ''; }, duration);
 }
+// Voice Control can address the heart by name. Standard media buttons keep
+// their normal meaning when the browser exposes them to this document.
+if('mediaSession' in navigator){
+  const media={
+    play:()=>{if(!document.hidden && ready[current] && playing.song)soundTap();},
+    pause:()=>{if(ready[current])pausePlayback();},
+    nexttrack:()=>{if(!document.hidden && !currentModal)go(1);},
+    previoustrack:()=>{if(!document.hidden && !currentModal)go(-1);}
+  };
+  for(const [action,handler] of Object.entries(media)){
+    try{navigator.mediaSession.setActionHandler(action,handler);}catch{}
+  }
+}
 function saveStats() { stats.deadIds = [...deadIds].slice(-5000); storage.set('dx_stats', stats); }
 
 // Same IndexedDB cache schema as v2, so existing release/search caches remain usable.
@@ -62,16 +78,27 @@ const cache = {
   async open() {
     if (!this.promise) this.promise = new Promise(resolve => {
       try {
+        // Mobile browsers can leave an IndexedDB open request pending after suspension.
+        const timer = setTimeout(()=>resolve(null),1200);
         const req = indexedDB.open('crateswipe', 1);
         req.onupgradeneeded = () => req.result.createObjectStore('kv', {keyPath:'k'}).createIndex('t', 't');
-        req.onsuccess = () => resolve(req.result); req.onerror = () => resolve(null);
+        req.onsuccess = () => { clearTimeout(timer); resolve(req.result); };
+        req.onerror = req.onblocked = () => { clearTimeout(timer); resolve(null); };
       } catch { resolve(null); }
     });
     return this.promise;
   },
   async get(key) {
     const db = await this.open(); if (!db) return null;
-    return new Promise(resolve => { const q = db.transaction('kv').objectStore('kv').get(key); q.onsuccess = () => resolve(q.result || null); q.onerror = () => resolve(null); });
+    return new Promise(resolve => {
+      const timer=setTimeout(()=>resolve(null),1000);
+      const done=value=>{clearTimeout(timer);resolve(value);};
+      try {
+        const q=db.transaction('kv').objectStore('kv').get(key);
+        q.onsuccess=()=>done(q.result || null);
+        q.onerror=()=>done(null);
+      } catch { done(null); }
+    });
   },
   async put(key, value) {
     const db = await this.open(); if (!db) return;
@@ -87,9 +114,13 @@ const cache = {
 
 function show(dialog) {
   if (currentModal === dialog) return;
+  if ($('#status .vinyl-cta'))notify('',0);
   if (currentModal) hide({restorePlayback:false,returnSetup:false});
   opener = document.activeElement;
-  currentModal = dialog;
+  currentModal = dialog; $('#review').inert=true;
+  cancelScrub();
+  $('#pA').inert = true;
+  clearUnlock();
   document.body.classList.add('overlay');
   $('#veil').hidden = false;
   for (const el of [$('#feed'),$('#bar'),$('#empty')]) el.inert = true;
@@ -98,6 +129,8 @@ function show(dialog) {
   dialog.setAttribute('aria-modal','true');
   // Non-top-layer dialog keeps the original YouTube iframe nodes stable during iOS sound unlock.
   dialog.show();
+  dialog.scrollTop = 0;
+  if (dialog.contains($('#dock'))) dialog.style.setProperty('--panel-dock',$('#dock').offsetHeight+'px');
   updateSound();
   requestAnimationFrame(syncGeometry);
 }
@@ -107,12 +140,16 @@ function hide(options) {
     hide({restorePlayback:false,returnSetup:false}); show(back); return;
   }
   const old = currentModal; if (!old) return;
-  currentModal = null; old.close();
+  if ($('#status .vinyl-cta'))notify('',0);
+  currentModal = null; old.close(); $('#review').inert=false;
+  cancelScrub();
+  $('#pA').inert = false;
   // Closing Filters without a dig: back to the shared track instead of sitting on the gate.
   if (old === $('#pick') && shareGate && sharedCard && cards[active] === sharedCard) $('#feed').scrollTop = sharedCard.el.offsetTop;
   $('#dockHome').after($('#dock')); document.body.classList.remove('overlay');
   $('#veil').hidden = true;
   for (const el of [$('#feed'),$('#bar'),$('#empty')]) el.inert = false;
+  if(reviewOpen)$('#feed').inert=true;
   if (returnPlayback && options?.restorePlayback !== false) {
     const saved = returnPlayback; returnPlayback = null;
     if (saved.source === 'feed' && deadIds.has(saved.song.vid)) {
@@ -123,7 +160,8 @@ function hide(options) {
   renderDock();
   updateSound();
   requestAnimationFrame(syncGeometry);
-  opener?.isConnected && opener.focus();
+  if (ready[current] && playRequested && soundOn && players[current].getPlayerState() === 2) needTap();
+  opener?.isConnected && opener.focus({preventScroll:true});
 }
 $('#veil').onclick = hide;
 document.querySelectorAll('dialog').forEach(dialog => {
@@ -132,16 +170,15 @@ document.querySelectorAll('dialog').forEach(dialog => {
 });
 for (const [id, fn] of [['closeSetup',hide],['closePick',hide],['closeSession',hide]]) $('#' + id).onclick = fn;
 
-GENRES.forEach(value => $('#genre').add(new Option(value, value)));
-STYLES.forEach(value => { const o = document.createElement('option'); o.value = value; $('#styles').append(o); });
+const filters=setupFilters(storage,path=>api.get(path,2));
 async function openPick() {
   const values = shareGate ? shareFilters(opts,sharePrefillOpts) : opts;
-  for (const k of ['genre','style','label','country','y1','y2','startAt']) $('#' + k).value = values[k] ?? '';
+  filters.set(shareGate?{...values,styles:null,genres:null}:values);$('#startAt').value=values.startAt;
   $('#hideSeen').checked = opts.hideSeen !== false; $('#autoNext').checked = opts.autoNext !== false; $('#playMode').value = opts.playMode === 'run' ? 'run' : 'explore';
   $('#seenCount').textContent = `${seen.size.toLocaleString()} songs seen on this device.`;
   const s = explorer?.state.stats || {};
-  $('#stats').textContent = `Songs played: ${stats.played}\nUnavailable videos skipped: ${stats.dead}\nYouTube errors: ${JSON.stringify(stats.codes)}\nThis dig: ${explorer?.fetched || 0} releases, ${s.songs || 0} songs\nHigh / probable / unmatched: ${s.conf_high || 0} / ${s.conf_low || 0} / ${s.conf_none || 0}\nAPI requests: ${api?.count || 0}\nCached records: ${await cache.count()} (cap 4000)`;
   show($('#pick'));
+  $('#stats').textContent = `Songs played: ${stats.played}\nUnavailable videos skipped: ${stats.dead}\nYouTube errors: ${JSON.stringify(stats.codes)}\nThis dig: ${explorer?.fetched || 0} releases, ${s.songs || 0} songs\nHigh / probable / unmatched: ${s.conf_high || 0} / ${s.conf_low || 0} / ${s.conf_none || 0}\nAPI requests: ${api?.count || 0}\nCached records: ${await cache.count()} (cap 4000)`;
 }
 $('#chip').onclick = openPick;
 function openSetup() {
@@ -156,21 +193,22 @@ $('#changeTok').onclick = () => { if (connecting || model?.pending.size || guest
 $('#useGuest').onclick = () => {
   if (connecting || model?.pending.size || guestSession?.syncing) return;
   try { localStorage.removeItem('dx_token'); localStorage.removeItem('dx_user'); } catch {}
+  if(reviewOpen)exitReview();
   model = guestSession; api = catalogue; accountAPI = null; hide(); renderDock(); renderSession();
   if (!playing.song) openPick();
 };
 $('#goBtn').onclick = () => {
-  const values = Object.fromEntries(['genre','style','label','country','y1','y2','startAt'].map(k => [k, $('#' + k).value.trim()]));
+  const values = Object.fromEntries(['label','country','y1','y2','startAt'].map(k => [k, $('#' + k).value.trim()]));
   for (const k of ['y1','y2']) if (values[k] && (!/^\d{4}$/.test(values[k]) || +values[k] < 1900 || +values[k] > new Date().getFullYear() + 1)) return notify('Enter a valid four-digit year.');
   if (values.y1 && values.y2 && Math.abs(+values.y2 - +values.y1) > 60) return notify('Choose a year range of 60 years or less.');
-  opts = {...values,hideSeen:$('#hideSeen').checked,autoNext:$('#autoNext').checked,playMode:$('#playMode').value === 'run' ? 'run' : 'explore'}; storage.set('dx_opts', opts);
+  opts = {...values,...filters.get(),hideSeen:$('#hideSeen').checked,autoNext:$('#autoNext').checked,playMode:$('#playMode').value === 'run' ? 'run' : 'explore'}; storage.set('dx_opts', opts);
   if (shareGate) {
     shareGate = false;
     // The link did its job: a reload now resumes this dig (card 0 stays pinned until then).
     const clean = new URLSearchParams(location.search); clean.delete('share'); clean.delete('yt');
     try { history.replaceState(null,'',location.pathname + (clean.size ? '?' + clean : '') + location.hash); } catch {}
   }
-  hide(); start();
+  hide(); if(reviewOpen)exitReview(); start();
 };
 // Switching Explore/Run applies right away and keeps the dig and the current song where they are.
 $('#playMode').onchange = () => {
@@ -190,7 +228,17 @@ function connect(token, username) {
     else if ($('#emptyMsg').textContent.startsWith('Discogs is reconnecting.')) $('#emptyMsg').textContent = 'Digging through Discogs…';
   }});
   api = client; accountAPI = client;
-  model = new SessionDiscoveries(username, storage, (...args) => client.req(...args), () => { renderDock(); renderSession(); });
+  const simulated=new Map();
+  async function request(method,path,priority,payload){
+    if (dryRun && method==='GET' && simulated.has(path)) return simulated.get(path);
+    const result=await client.req(method,path,priority,payload);
+    if (dryRun && result?.dryRun) {
+      if(method==='DELETE')simulated.delete(path);
+      else simulated.set(path,{id:Number(path.split('/').at(-1)),...payload});
+    }
+    return result;
+  }
+  model = new SessionDiscoveries(username, storage, request, () => { renderDock(); renderSession(); });
   const account = model; renderDock(); renderSession();
   return loadWants().then(()=>account);
 }
@@ -199,9 +247,12 @@ async function loadWants() {
   await account.refresh(async () => {
     const records = []; let page = 1, pages = 1;
     do {
-      const d = await client.get('/users/' + encodeURIComponent(account.username) + '/wants?per_page=100&page=' + page, 2);
-      pages = d.pagination?.pages || 1;
-      for (const w of d.wants || []) records.push({id:w.id,masterId:w.basic_information?.master_id || 0});
+      const d = await client.get('/users/' + encodeURIComponent(account.username) + '/wants?per_page=100&page=' + page, page===1?2:1);
+      if (!Array.isArray(d?.wants) || !Number.isInteger(d.pagination?.pages)) throw Error('Incomplete wantlist');
+      pages = d.pagination.pages || 1;
+      for (const w of d.wants) records.push(wantRecord(w));
+      if (page === pages && Number.isInteger(d.pagination.items) && records.length !== d.pagination.items)
+        throw Error('Incomplete wantlist');
       page++;
     } while (page <= pages);
     return records;
@@ -220,6 +271,7 @@ $('#tokenForm').onsubmit = async event => {
     let remembered = true;
     try { localStorage.setItem('dx_token', token); remembered = storage.set('dx_user', identity.username); } catch { remembered = false; }
     $('#tok').value = ''; $('#err').textContent = 'Saving to @' + identity.username + '…';
+    if(reviewOpen)exitReview();
     const account = await connect(token, identity.username);
     if (account.health === 'ready' && guestSession.unsaved(account.username).length) await guestSession.syncTo(account);
     hide({restorePlayback:false,returnSetup:false}); setupReturn = null;
@@ -229,9 +281,11 @@ $('#tokenForm').onsubmit = async event => {
   finally { connecting = false; $('#saveTok').disabled = false; }
 };
 
-function artHTML(song) {
+function artHTML(song, loading='eager', record=false) {
   const src = https(song.cover || song.cover2);
-  return `<div class="ph"><b>${esc(song.artist)}</b><span>${esc(song.releaseTitle)}</span></div>${src || (fixture && song.cover?.startsWith('tests/')) ? `<img src="${esc(src || song.cover)}" data-alt="${esc(https(song.cover2))}" alt="${esc(song.releaseTitle)} cover" decoding="async">` : ''}`;
+  const fallback = `<div class="ph"><b>${esc(song.artist)}</b><span>${esc(song.releaseTitle)}</span></div>`;
+  const image = src || (fixture && song.cover?.startsWith('tests/')) ? `<img src="${esc(src || song.cover)}" data-alt="${esc(https(song.cover2))}" alt="${esc(song.releaseTitle)} cover" loading="${loading}" fetchpriority="${loading==='eager'?'high':'low'}" decoding="async">` : '';
+  return fallback + (record ? `<div class="record-face">${image}</div>` : image);
 }
 function wireArt(root) {
   const img = root.querySelector('img'); if (!img) return;
@@ -243,41 +297,56 @@ function setBackdrop(song) {
 }
 // 3.1.9: carry the next few unplayed cards of a dig over to the next visit, so a cold open with the
 // same filters shows a playable card straight after boot while the new dig warms up behind it.
-const digSig = () => JSON.stringify([opts.genre||'',opts.style||'',opts.y1||'',opts.y2||'',opts.label||'',opts.country||'']);
+const digSig = () => {
+  const values=[opts.genre||'',opts.style||'',opts.y1||'',opts.y2||'',opts.label||'',opts.country||''];
+  if(opts.genres?.length>1||opts.styles?.length>1)
+    values.push(opts.genres,opts.styles,opts.genreMode,opts.styleMode);
+  return JSON.stringify(values);
+};
 let carried = new Set();
 function saveNext() {
-  if (fixture || !model || !cards.length) return;
+  if (fixture || !model || !cards.length || shareGate) return;
   const songs = [...cards.slice(active+1).filter(c => c !== sharedCard && !c.song.dead).map(c => c.song), ...pool]
-    .filter(s => !seen.has(s.vid) && !deadIds.has(s.vid)).slice(0,4);
-  storage.set('dx_next',{sig:digSig(),t:Date.now(),songs});
+    .filter(s => !seen.has(s.vid) && !deadIds.has(s.vid)).slice(0,8);
+  const current=cards[active];
+  // Closing a dig after one track used to save an empty queue. Keep one
+  // fallback for an actual reopen, never for a new filter selection.
+  const resume=current && current!==sharedCard && !current.song.dead ? current.song : null;
+  if(songs.length || resume)storage.set('dx_next',{sig:digSig(),t:Date.now(),songs,resume});
 }
-function restoreNext() {
+function restoreNext(reopening) {
   const saved = storage.get('dx_next',null); carried = new Set();
-  if (!saved || saved.sig !== digSig() || !(Date.now()-saved.t < 3*864e5) || !Array.isArray(saved.songs)) return;
-  for (const s of saved.songs) if (s && /^[\w-]{11}$/.test(s.vid) && !seen.has(s.vid) && !deadIds.has(s.vid) && !carried.has(s.vid)) { carried.add(s.vid); addCard({...s}); }
+  if (!saved || saved.sig !== digSig() || !(Date.now()-saved.t < 90*864e5) || !Array.isArray(saved.songs)) return;
+  const valid=s=>s && Number.isSafeInteger(s.releaseId) && /^[\w-]{11}$/.test(s.vid) && !deadIds.has(s.vid);
+  const ahead=saved.songs.slice(0,8).filter(s=>valid(s) && !seen.has(s.vid));
+  if(!ahead.length && reopening && valid(saved.resume))ahead.push(saved.resume);
+  for (const s of ahead) if(!carried.has(s.vid) && !cards.some(c=>c.song.releaseId===s.releaseId)){
+    carried.add(s.vid);addCard({...s});
+  }
 }
 addEventListener('pagehide',saveNext);
 document.addEventListener('visibilitychange',() => { if (document.hidden) saveNext(); });
-async function start() {
+async function start(reopening=false) {
   if (!model) return;
   if (explorer) explorer.stopped = true;
   const generation = ++feedGeneration; recoveringAt = null; discoveryError = false; guestServiceUnavailable = false;
   observer.disconnect();
   const keep = sharedCard, keepPlaying = !!keep && playing.source === 'feed' && playing.song?.vid === keep.song.vid;
   if (!keepPlaying) { stopPlayers(); playing = {source:'feed',song:null,list:[],index:-1}; }
-  pool = []; reserve = []; cards = keep ? [keep] : []; active = keep ? 0 : -1; gap = 15; buffer = model.isGuest ? 5 : 30;
+  pool = []; cards = keep ? [keep] : []; active = keep ? 0 : -1; gap = 15; buffer = model.isGuest ? 5 : 30;
   $('#feed').replaceChildren(); gate = null; digLoading = !!keep; renderDock();
   const from = Number(opts.y1), to = Number(opts.y2); let years = [null];
   if (from && to) { const lo = Math.min(from,to), hi = Math.max(from,to); years = Array.from({length:hi-lo+1}, (_,i) => lo+i); } else if (from || to) years = [from || to];
   const yearLabel = years[0] === null ? 'Any year' : years.length > 1 ? `${years[0]}–${years.at(-1)}` : years[0];
-  $('#chip').textContent = [opts.style || opts.genre || 'All vinyl',yearLabel,opts.label,opts.country].filter(Boolean).join(' · ');
+  $('#chip').textContent = [opts.styles?.join(opts.styleMode==='all'?' & ':' + ') || opts.style || opts.genres?.join(opts.genreMode==='all'?' & ':' + ') || opts.genre || 'All vinyl',yearLabel,opts.label,opts.country].filter(Boolean).join(' · ');
   $('#empty').hidden = false; $('#spin').hidden = false; $('#emptyAction').hidden = true; $('#emptyAction').dataset.connect = ''; $('#emptyAction').textContent = 'Choose genre & year'; $('#emptyMsg').textContent = 'Digging through Discogs…';
   if (keep) {
     // Card 0 stays; the dig loads behind a gate card that shows progress, then card 1 takes over.
     $('#feed').append(keep.el); observer.observe(keep.el); addGate(); setGate('Digging through Discogs…',true);
     $('#empty').hidden = true; $('#feed').scrollTop = gate.offsetTop;
   }
-  if (!keep && !fixture) { restoreNext(); if (cards.length) fill(); }
+  carried = new Set();
+  if (!keep && !fixture) { restoreNext(reopening); if (cards.length) fill(); }
   if (fixture) {
     const checks = await Promise.all(fixtureData.songs.map(s => videoAvailability.check(s.vid)));
     if (generation !== feedGeneration) return;
@@ -286,14 +355,15 @@ async function start() {
     if (digLoading && cards.length < 2) setGate('No playable tracks for this dig. Try another filter or reset seen songs.');
     return;
   }
-  const next = new Explorer(discoveryClient, {...opts, years, cache,hitTarget:model.isGuest?30:300, skipVid:{has:id => deadIds.has(id) || carried.has(id) || id === sharedCard?.song.vid || (opts.hideSeen !== false && seen.has(id))},
+  mixed=searchLanes(opts).length>1;
+  const next = new Explorer(discoveryClient, {...opts, years, cache,firstCheckMs:110,hitTarget:model.isGuest?30:300, skipVid:{has:id => deadIds.has(id) || carried.has(id) || id === sharedCard?.song.vid || (opts.hideSeen !== false && seen.has(id))},
     checkVideo:id => videoAvailability.check(id),
     shouldPause:() => Math.max(0,cards.length-active-1) + poolVariety(pool,cards.slice(-gap).map(c=>c.song),gap) >= buffer,
-    onSongs:(songs, x) => { if (explorer !== x) return; guestServiceUnavailable = false; const choice = primaryPick(songs); pool.push(choice.pick); reserve.push(...choice.rest); fill(); },
+    onSongs:(songs, x) => { if (explorer !== x) return; guestServiceUnavailable = false; const choice = primaryPick(songs); pool.push(choice.pick); fill(); saveNext(); },
     onProgress:(x, error) => {
       if (explorer !== x || x.stopped) return;
       if (x.total) { gap = adaptiveGap(x.total,x.fetched,x.withSongs); buffer = model.isGuest ? 5 : Math.max(10,2*gap); }
-      if (x.done && reserve.length) { pool.push(...reserve); reserve = []; }
+
       if (x.done) fill();
       if (error) {
         discoveryError = true;
@@ -310,22 +380,22 @@ async function start() {
       } else discoveryError = false;
       if (params.has('debug')) $('#stats').textContent = JSON.stringify({fetched:x.fetched,stats:x.state.stats,gap,buffer,pool:pool.length},null,2);
       if (x.done && digLoading && !digCount() && !guestServiceUnavailable) setGate(x.total ? 'No playable tracks for this dig. Try another filter or reset seen songs.' : 'No vinyl records found. Try another style or year.');
-      if (x.done && !cards.length && !guestServiceUnavailable) { $('#spin').hidden = true; $('#emptyAction').hidden = false; $('#emptyMsg').textContent = x.total ? 'No playable tracks for this dig. Try another filter or reset seen songs.' : 'No vinyl records found. Try another style or year.'; }
+      if (x.done && !cards.length && !guestServiceUnavailable) { $('#spin').hidden = true; $('#emptyAction').hidden = false; $('#emptyMsg').textContent = x.total ? 'No playable tracks for this dig. Try another filter or reset seen songs.' : 'No vinyl records found. Try another style or year.'; if(opts.styleMode==='all'||opts.genreMode==='all')$('#emptyMsg').textContent='No playable crossover found. Try Mix in filters.'; }
     }});
+  for(const card of cards)if(card.song.masterId)next.seenMaster.add(card.song.masterId);
   explorer = next; next.run().catch(() => notify('Discovery stopped. Change your filters to try again.'));
 }
 function fill() {
   while (pool.length && cards.length-active <= (runMode() ? PLAYLIST_MAX : 3)) {
-    const index = chooseNext(pool,cards.slice(-gap).map(c=>c.song),{gap,ahead:cards.length-active-1});
+    const index = mixed ? 0 : chooseNext(pool,cards.slice(-gap).map(c=>c.song),{gap,ahead:cards.length-active-1});
     if (index < 0) break;
     addCard(pool.splice(index,1)[0]);
-    if (reserve.length && Math.random() < .15) pool.push(reserve.splice(Math.floor(Math.random()*reserve.length),1)[0]);
   }
   if (recoveringAt !== null && cards[recoveringAt]) {
     const index = recoveringAt; recoveringAt = null;
     $('#feed').scrollTop = cards[index].el.offsetTop; activate(index);
   }
-  if (cards.length && recoveringAt === null) { $('#empty').hidden = true; if (active < 0) activate(0); }
+  if (cards.length && recoveringAt === null) { $('#empty').hidden = true; if (active < 0 && !reviewOpen) activate(0); }
   // First dig card after Apply: drop the gate and land on card 1. Card 0 stays one swipe up.
   if (digLoading && cards.length > 1 && recoveringAt === null && cards[0] === sharedCard) {
     digLoading = false; observer.unobserve(gate); gate.remove(); gate = null;
@@ -354,10 +424,12 @@ function setGate(message, loading = false) {
   gate.querySelector('h2').textContent = loading ? 'Digging…' : 'Start your own dig';
   gate.querySelector('button').hidden = loading;
 }
-async function loadRelease(id) {
+async function loadRelease(id,priority=3) {
   if (fixture) return fixtureData.releases.get(id) || null;
+  const currentRelease=explorer?.releases.get(id)?.rel;
+  if(currentRelease) return currentRelease;
   const hit = await cache.get('r:'+id); if (hit?.v) return hit.v;
-  const raw = await Promise.race([api.get('/releases/'+id,3),new Promise((_,reject)=>setTimeout(()=>reject(Error('timeout')),20000))]);
+  const raw = await Promise.race([api.get('/releases/'+id,priority),new Promise((_,reject)=>setTimeout(()=>reject(Error('timeout')),20000))]);
   const rel = slimRelease(raw); cache.put('r:'+id,rel); return rel;
 }
 // Open a share link: that exact track as card 0, no filters applied; the recipient picks their own dig.
@@ -384,28 +456,36 @@ function shareMissing() {
   $('#emptyMsg').textContent = 'Couldn’t find that track.'; $('#emptyAction').hidden = false; $('#emptyAction').dataset.connect = ''; $('#emptyAction').textContent = 'Start your own dig';
   notify('Couldn’t find that track. Pick a genre or year to start digging.',10000); openPick();
 }
-function addCard(song) {
+function makeCard(song,lazy) {
   const el = document.createElement('section'); el.className = 'card'; el.setAttribute('aria-label',song.trackTitle || song.videoTitle);
-  el.innerHTML = `<div class="composition"><button class="release-meta" aria-label="Explore ${esc(song.releaseTitle)}"><b>${esc(song.releaseTitle)}</b><span>${esc([song.label,song.year,song.country].filter(Boolean).join(' · '))}</span></button><div class="cover-stage"><div class="art">${artHTML(song)}</div></div></div>`;
+  el.innerHTML = `<div class="composition"><button class="release-meta" aria-label="Explore ${esc(song.releaseTitle)}"><b>${esc(song.releaseTitle)}</b><span>${esc([song.label,song.year,song.country].filter(Boolean).join(' · '))}</span></button><div class="cover-stage"><div class="art">${artHTML(song,lazy?'lazy':'eager',true)}</div></div></div>`;
+  el.dataset.release=song.releaseId;el.dataset.video=song.vid;
+  el.dataset.startTrack=trackKey(song);
   wireArt(el.querySelector('.art'));
-  el.querySelector('.release-meta').onclick = event => { event.stopPropagation(); openRelease(song); };
+  el.querySelector('.release-meta').onclick = event => { event.stopPropagation(); openRelease(playing.song||song); };
   let lastTap = 0, tapTimer;
   el.addEventListener('click', event => {
     if (event.target.closest('button,a')) return;
-    const now = Date.now();
-    if (now-lastTap < 300) { clearTimeout(tapTimer); lastTap = 0; like(song); return; }
+    const now = Date.now(), chosen=playing.song;
+    if (now-lastTap < 300) { clearTimeout(tapTimer); lastTap = 0; like(chosen); return; }
     lastTap = now;
-    if (cards[active]?.el !== el) return;
+    if (reviewOpen ? !$('#review').contains(el) : cards[active]?.el !== el) return;
     // Safari needs play/unmute in the original gesture. Only defer pausing for double-tap likes.
     if (!soundOn || !ready[current] || players[current].getPlayerState() !== 1) togglePlay();
-    else tapTimer = setTimeout(() => { if (cards[active]?.el === el) pausePlayback(); },300);
+    else tapTimer = setTimeout(() => { if (playing.song===chosen) pausePlayback(); },300);
   });
+  return el;
+}
+function addCard(song){
+  const el=makeCard(song,!!cards.length);
   if (gate?.isConnected) gate.before(el); else $('#feed').append(el);
   cards.push({el,song}); observer.observe(el);
 }
 const observer = new IntersectionObserver(entries => {
-  if (currentModal) return;
+  if (currentModal || reviewOpen) return;
   for (const e of entries) if (e.intersectionRatio > .7) {
+    // A second swipe can land before the first scroll notification arrives.
+    if (Math.abs(e.target.offsetTop-$('#feed').scrollTop) > $('#feed').clientHeight*.3) continue;
     // First swipe down from the shared track opens Filters; card 0 keeps playing meanwhile.
     if (e.target === gate) { if (shareGate) openPick(); continue; }
     const i = cards.findIndex(c=>c.el===e.target); if (i >= 0 && i !== active) activate(i);
@@ -418,11 +498,212 @@ function activate(index) {
   play(song,'feed',[],index); fill(); saveNext();
 }
 function go(direction) {
+  if(reviewOpen)return moveReview(direction);
   let index = active + direction;
   while (cards[index]?.song.dead) index += direction;
   if (cards[index]) cards[index].el.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
   else if (direction > 0 && gate) gate.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
   else if (direction > 0) notify(discoveryError ? 'Discovery is reconnecting. Please try again shortly.' : explorer?.done || fixture ? 'You’ve reached the end of this dig.' : 'Still digging for the next track…');
+}
+
+let discovery=null, reviewOpen=false, currentCuts=[], cutGeneration=0, openGeneration=0;
+let recent=storage.get('dx_recent_plays',[]);
+const resumeKey=()=> 'dx_resume:'+ (model?.isGuest?'guest':'user:'+model?.username);
+function rememberReview(){
+  if(!reviewOpen||playing.source!=='session'||!playing.song||playing.finished)return;
+  const anchor=playing.list[playing.index];
+  if(!anchor || !reviewItems().some(s=>trackKey(s)===trackKey(anchor)))return;
+  const same=trackKey(anchor)===trackKey(playing.song);
+  const time=same && ready[current] && loaded[current]===anchor.vid ? players[current].getCurrentTime() : 0;
+  storage.set(resumeKey(),{key:trackKey(anchor),time:Math.max(0,Number(time)||0)});
+}
+addEventListener('pagehide',rememberReview);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)rememberReview();});
+setInterval(rememberReview,5000);
+function startReview(list,i,source='session',time=null){
+  if(!list[i])return;
+  if(currentModal)hide({restorePlayback:false});
+  if(!reviewOpen)discovery=snapshot();
+  else rememberReview();
+  reviewOpen=true;
+  $('#feed').inert=true;$('#feed').style.visibility='hidden';
+  $('#review').hidden=false;$('#chip').hidden=true;$('#returnDig').hidden=false;
+  play(list[i],source,list.slice(),i,time);
+  if(!soundOn)soundTap();
+  $('#review').focus({preventScroll:true});
+}
+function exitReview(){
+  if(!reviewOpen)return;
+  rememberReview();
+  reviewOpen=false;
+  $('#review').hidden=true;$('#review').replaceChildren();$('#chip').hidden=false;$('#returnDig').hidden=true;
+  $('#feed').style.visibility='';$('#feed').inert=!!currentModal;
+  const saved=discovery;discovery=null;
+  if(saved?.song){
+    const i=cards.findIndex(c=>c.song.vid===saved.song.vid);
+    if(i>=0)active=i;
+    if(deadIds.has(saved.song.vid)){
+      playing=saved;discardUnavailable(saved.song.vid);
+    }else play(saved.song,'feed',[],active,saved.time,saved.paused);
+  }else if(cards.length)activate(Math.max(0,active));
+  else {stopPlayers();playing={source:'feed',song:null,list:[],index:-1};setBackdrop(null);renderDock();}
+  requestAnimationFrame(syncGeometry);
+}
+$('#returnDig').onclick=exitReview;
+function renderReview(song){
+  const root=$('#review');
+  if(!reviewOpen || playing.source==='release')return;
+  // Keep the sleeve mounted while sampling other cuts on this record.
+  const card=root.firstElementChild;
+  if(card?.dataset.release===String(song.releaseId)){
+    card.dataset.video=song.vid;
+    card.dataset.startTrack=trackKey(playing.list[playing.index]||song);
+    card.setAttribute('aria-label',song.trackTitle||song.videoTitle);
+  }else root.replaceChildren(makeCard(song,false));
+}
+function moveReview(dir){
+  if(!reviewOpen || (currentModal && currentModal.id!=='session'))return;
+  const {list,index,source}=playing;
+  const liked=new Set(reviewItems().map(trackKey));
+  const i=nextSlot(list,index,dir,s=>!blocked(s.vid)&&(source!=='session'||liked.has(trackKey(s))));
+  if(i>=0)return play(list[i],source,list,i);
+  if(dir>0 && ready[current] && players[current].getPlayerState()===0){
+    playRequested=false;playing.finished=true;
+    if(source==='session')storage.set(resumeKey(),null);
+  }
+  notify(dir>0?'End of this selection.':'First track in this selection.',2200);
+}
+function blocked(vid){
+  const v=videoAvailability.cache.get(vid);
+  return deadIds.has(vid)||v?.available===false&&v.expires>Date.now();
+}
+function activeCard(){
+  if(currentModal)return null;
+  return reviewOpen?$('#review').firstElementChild:cards[active]?.el;
+}
+function renderCuts(){
+  const card=activeCard();
+  if(!card)return;
+  card.classList.toggle('multi-cut',currentCuts.length>1);
+  // Re-align if a pending availability check changed the number of cuts.
+  turnRecord(card,currentCuts,card.dataset.video);
+}
+function refreshCuts(){
+  const song=playing.song;
+  // Rapid swipes reuse this release's matches and outstanding probes.
+  if(song && currentCuts.length>1 && currentCuts.some(s=>s.releaseId===song.releaseId && s.vid===song.vid)){
+    currentCuts=currentCuts.filter(s=>!blocked(s.vid));
+    renderCuts();
+    return;
+  }
+  const id=++cutGeneration;
+  currentCuts=[];renderCuts();
+  if(!song)return;
+  const update=rel=>{
+    if(!rel||id!==cutGeneration)return;
+    const rows=releaseRows(rel,song,blocked);
+    currentCuts=rows.flatMap(r=>r.song?[r.song]:[]);
+    renderCuts();
+  };
+  const existing=explorer?.releases.get(song.releaseId)?.rel || (fixture && fixtureData.releases.get(song.releaseId));
+  Promise.resolve(existing||loadRelease(song.releaseId)).then(rel=>{
+    if(id!==cutGeneration||!rel)return;
+    update(rel);
+    for(const s of currentCuts){
+      if(s.vid!==song.vid)videoAvailability.check(s.vid).then(ok=>{if(ok===false)update(rel);});
+    }
+  }).catch(()=>{if(id===cutGeneration){currentCuts=[song];renderCuts();}});
+}
+function switchCut(song,dir,cuts){
+  if(!song||currentModal)return;
+  turnRecord(activeCard(),cuts,song.vid,dir);
+  if(playing.source==='feed'){
+    if(!cards[active])return;
+    cards[active].song=song;
+    cards[active].el.dataset.video=song.vid;
+    cards[active].el.setAttribute('aria-label',song.trackTitle||song.videoTitle);
+    activate(active);
+  }else play(song,playing.source,playing.list,playing.index);
+  playing.sideways=dir;
+}
+function stepCut(dir){
+  if(!playing.song||currentModal)return;
+  const cuts=currentCuts.filter(s=>!blocked(s.vid));
+  if(cuts.length<2)return notify(!currentCuts.length?'Checking tracks…':'Only one playable track on this record.',2000);
+  const i=cuts.findIndex(s=>s.vid===playing.song.vid);
+  switchCut(cuts[(i+dir+cuts.length)%cuts.length],dir,cuts);
+}
+// Only a locked vertical gesture may move the feed. Shift the visible
+// compositions during the drag, keeping scroll snap and the observer still.
+// Commit a single page on release, then ease out the remaining distance.
+function beginVertical(card){
+  const review=reviewOpen, index=active, height=card.offsetHeight;
+  const before=review?null:cards[index-1]?.el;
+  const after=review?null:cards[index+1]?.el;
+  const faces=[before,card,after].map(el=>el?.querySelector('.composition')).filter(Boolean);
+  for(const face of faces){
+    for(const animation of face.getAnimations())if(animation.id==='slide')animation.cancel();
+  }
+  let dy=0;
+  function settle(face,from){
+    if(!from || !face || matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+    const slide=face.animate([{translate:'0 '+from+'px'},{translate:'0 0'}],
+      {id:'slide',duration:Math.abs(from)<80?145:235,easing:'cubic-bezier(.2,.7,.25,1)'});
+    slide.onfinish=()=>{if(face.parentElement===activeCard())syncGeometry();};
+  }
+  return {
+    move(delta){
+      const edge=!review && !(delta<0?after:before);
+      dy=review||edge?80*Math.tanh(delta/135):Math.max(-height,Math.min(height,delta));
+      for(const face of faces)face.style.translate='0 '+dy+'px';
+    },
+    end(dir){
+      for(const face of faces)face.style.removeProperty('translate');
+      if(activeCard()!==card)return;
+      if(review){
+        if(dir)moveReview(dir);
+        const next=activeCard();
+        settle(next?.querySelector('.composition'),next===card?dy:dir*70);
+        return;
+      }
+      const target=dir>0?after:before;
+      if(dir && target && cards[index+dir]?.el===target){
+        $('#feed').scrollTop=target.offsetTop;
+        activate(index+dir);
+        settle(target.querySelector('.composition'),dy+dir*height);
+        settle(card.querySelector('.composition'),dy+dir*height);
+      }else{
+        for(const face of faces)settle(face,dy);
+        if(dir)go(dir);
+      }
+    }
+  };
+}
+for(const root of [$('#feed'),$('#review')])
+  installSwipes(root,{horizontal:stepCut,beginVertical,getCard:activeCard});
+
+function renderHistory(){
+  const root=$('#recentRows');root.replaceChildren();
+  $('#history').hidden=!recent.length;
+  recent.forEach((s,i)=>{
+    const row=document.createElement('button');
+    row.className='history-play';
+    row.innerHTML='<b>'+esc(s.trackTitle||s.videoTitle)+'</b><span>'+esc(s.artist)+'</span>';
+    row.disabled=blocked(s.vid);row.onclick=()=>startReview(recent,i,'history',0);
+    root.append(row);
+  });
+}
+function renderPlayButton(items){
+  const button=$('#playSession');
+  button.hidden=!items.length;
+  const saved=storage.get(resumeKey(),null);
+  const i=items.findIndex(s=>trackKey(s)===saved?.key && !blocked(s.vid));
+  button.textContent=i>=0 && (i>0||saved.time>1)?'Resume session':'Play session';
+  button.onclick=()=>{
+    const first=i>=0?i:items.findIndex(s=>!blocked(s.vid));
+    if(first<0)return notify('No playable tracks in this session.');
+    startReview(items,first,'session',i>=0?saved.time:0);
+  };
 }
 
 // Playback identity is independent of the feed index: session/panel replay never advances the hidden feed.
@@ -435,9 +716,10 @@ function replay(song, source, list, index) {
 }
 function play(song, source = 'feed', list = [], index = -1, time = null, paused = false) {
   if (!song) return;
-  playing = {source,song,list,index}; setBackdrop(song); renderDock();
+  cancelScrub();
+  playing = {source,song,list,index,time,paused}; setBackdrop(song); renderReview(song);refreshCuts();renderDock();
   requestAnimationFrame(syncGeometry);
-  clearPlaybackTimers(); playRequested = !paused; $('#paused').style.display = 'none';
+  clearTimeout(endTimer);clearPlaybackTimers(); playRequested = !paused; $('#paused').style.display = 'none';
   clearUnlock();
   if (!ready[current]) return;
   const player = players[current];
@@ -497,7 +779,7 @@ function syncPlaylist() {
   const song = cards[index].song; active = index;
   if (!seen.has(song.vid)) { seen.add(song.vid); storage.set('dx_seen',[...seen].slice(-20000)); }
   playing = {source:'feed',song,list:[],index}; loaded[current] = song.vid;
-  setBackdrop(song); renderDock();
+  setBackdrop(song); refreshCuts();renderDock();
   // Instant scroll: the observer sees the already-active card and does not reload it.
   const feed = $('#feed'); if (Math.abs(feed.scrollTop-cards[index].el.offsetTop) > 1) feed.scrollTop = cards[index].el.offsetTop;
   requestAnimationFrame(syncGeometry); fill();
@@ -514,6 +796,7 @@ function nextSong() {
 }
 function preload() {} // Single-player mode: nothing to preload into a second iframe.
 function advance() {
+  if(reviewOpen && playing.source!=='release')return moveReview(1);
   if (playing.source === 'feed') {
     // Activate directly: IntersectionObserver and smooth scrolling do not run while the page is hidden.
     let index = active+1; while (cards[index] && (cards[index].song.dead || isDead(cards[index].song.vid))) index++;
@@ -535,11 +818,16 @@ function onState(k, event) {
   // Paused without the user asking (iOS refused sound): offer the one-time tap again, never a muted fallback.
   if (event.data === 2 && playRequested && soundOn && !unlocked[k]) needTap();
   if (event.data === 1) {
+    playing.finished=false;
     clearTimeout(startTimer);
     if (pendingSeek && reportedVid(players[k]) === pendingSeek.vid) { const s = pendingSeek; pendingSeek = null; if ((players[k].getCurrentTime() || 0) < s.offset-2) players[k].seekTo(s.offset,true); }
     if (soundOn && players[k].isMuted()) players[k].unMute();
     if (!players[k].isMuted()) { soundOn = true; unlocked[k] = true; clearUnlock(); }
-    if (!playing.counted) { playing.counted = true; stats.played++; saveStats(); }
+    if (!playing.counted) {
+      playing.counted = true; stats.played++; saveStats();
+      recent=recentWith(recent,playing.song);storage.set('dx_recent_plays',recent);
+      if(currentModal===$('#session'))renderHistory();
+    }
     updateSound();
   }
   if (event.data === 0 && opts.autoNext !== false) {
@@ -549,7 +837,7 @@ function onState(k, event) {
     if (pos >= 0 && pos < playlistIds.length-1) endTimer = setTimeout(() => { if (ready[current] && players[current].getPlayerState() === 0 && !syncPlaylist()) advance(); },2500);
     else advance();
   }
-  renderSession();
+  updateSound(); renderSession();
 }
 function onError(k, event) {
   if (k === current) syncPlaylist();
@@ -557,12 +845,19 @@ function onError(k, event) {
   stats.codes[event.data] = (stats.codes[event.data] || 0)+1;
   if (![100,101,150].includes(event.data)) {
     // HTML5/network and embed-configuration failures do not prove the video was deleted.
-    saveStats(); clearPlaybackTimers();
+    saveStats(); clearPlaybackTimers();playing.retry=true;
     if (k === current) notify('YouTube couldn’t play this track. Tap the cover to retry or open its YouTube link.',10000);
     return;
   }
   if (!deadIds.has(vid)) stats.dead++;
   deadIds.add(vid); videoAvailability.remember(vid, false); saveStats(); loaded[k] = null;
+  if(playing.song?.vid===vid && !currentModal && !shareGate && playing.sideways){
+    const remaining=currentCuts.filter(s=>!blocked(s.vid));
+    const alternative=remaining[0];
+    if(alternative && (playing.source==='feed'||playing.list[playing.index]?.vid!==vid)){
+      switchCut(alternative,-playing.sideways,remaining);notify('Video unavailable. Playing another track on this record.',2800);return;
+    }
+  }
   const failedFeed = playing.source === 'feed' && playing.song?.vid === vid;
   discardUnavailable(vid);
   if (!failedFeed && k === current && playing.song?.vid === vid) { renderDock(); advance(); }
@@ -596,7 +891,7 @@ function discardUnavailable(vid) {
 }
 function needTap() {
   if (!ready[current] || !playRequested) return;
-  if (currentModal && !['session','release'].includes(currentModal.id)) return;
+  if (currentModal) { updateSound(); return; }
   // Sound stays on: the user only ever turns it off with mute. If nothing has been unlocked yet,
   // show the plain "turn sound on" button; otherwise arm the invisible tap target over the cover.
   if (!soundOn) { updateSound(); return; }
@@ -607,7 +902,15 @@ function needTap() {
   $('#hint').hidden = false; $('#sound').hidden = true;
 }
 function clearUnlock() { wrap(current).classList.remove('unlock'); $('#hint').hidden = true; }
-function updateSound() { $('#sound').hidden = (currentModal && !['session','release'].includes(currentModal.id)) || !playing.song || soundOn || !ready[current] || wrap(current).classList.contains('unlock'); }
+function updateSound() {
+  $('#sound').hidden = !!currentModal || !playing.song || soundOn || !ready[current] || wrap(current).classList.contains('unlock');
+  const button = $('#panelPlay');
+  button.disabled = !ready[current];
+  const audible = soundOn && ready[current] && players[current].getPlayerState() === 1;
+  button.textContent = audible ? 'Ⅱ' : '▶';
+  button.setAttribute('aria-label', audible ? 'Pause' : soundOn ? 'Play' : 'Play with sound');
+}
+$('#panelPlay').onclick = togglePlay;
 function soundTap() {
   if (!ready[current]) return;
   clearTimeout(soundTimer); clearUnlock();
@@ -630,6 +933,7 @@ function pausePlayback() {
 }
 function togglePlay() {
   if (!ready[current]) return;
+  if(playing.retry && playing.song)return play(playing.song,playing.source,playing.list,playing.index);
   if (soundOn && playRequested && players[current].getPlayerState() === 1) return pausePlayback();
   if (!soundOn) return soundTap();
   playRequested = true; players[current].playVideo();
@@ -653,7 +957,7 @@ document.addEventListener('visibilitychange',resumeSync);
 window.addEventListener('pageshow',resumeSync);
 function attachPlayers(factory) {
   const k = 0; players[k] = factory(k, {
-    onReady:() => { ready[k] = true; if (playing.song) play(playing.song,playing.source,playing.list,playing.index); },
+    onReady:() => { ready[k] = true; if (playing.song) play(playing.song,playing.source,playing.list,playing.index,playing.time,playing.paused); },
     onStateChange:e => onState(k,e), onError:e => onError(k,e)
   });
 }
@@ -672,22 +976,25 @@ function initYouTube() {
   script.onerror = failed; document.head.append(script);
 }
 
+function isLiked(target,song) { return target?.isGuest ? target.has(song) : !!target?.liked(song); }
 function renderDock() {
   $('#changeTok').textContent = model?.isGuest ? 'Connect Discogs' : 'Change account';
   const releaseButton = $('#releaseLike');
+  if (currentModal === $('#release') && playing.source === 'release') releaseSong = playing.song;
   if (releaseButton && releaseSong && model) {
     const target = actionModel(releaseSong);
-    releaseButton.textContent = target.has(releaseSong) ? target.isGuest ? 'Remove from session' : 'Remove from wantlist' : target.isGuest ? 'Save to session' : 'Add to wantlist';
+    releaseButton.textContent = isLiked(target,releaseSong) ? 'Unlike track' : 'Like this track';
     releaseButton.disabled = target.health !== 'ready' || target.busy(releaseSong) || guestSession?.syncing;
   }
-  const song = playing.song; $('#dock').hidden = !song || (currentModal && !['session','release'].includes(currentModal.id));
+  const song = playing.song; renderCuts(); $('#dock').hidden = !song || (currentModal && !['session','release'].includes(currentModal.id));
   if (!song) return;
+  $('#position').textContent = song.position || '';
   $('#artist').textContent = song.artist; $('#track').textContent = song.trackTitle || song.videoTitle;
   $('#youtube').href = 'https://www.youtube.com/watch?v=' + song.vid; $('#videoTitle').textContent = song.videoTitle;
   const target = model && actionModel(song);
-  const wanted = !!target?.has(song), busy = !!target?.busy(song) || !!guestSession?.syncing;
+  const wanted = isLiked(target,song), busy = !!target?.busy(song) || !!guestSession?.syncing;
   $('#heart').classList.toggle('on',wanted); $('#heart').setAttribute('aria-pressed',String(wanted)); $('#heart').setAttribute('aria-busy',String(busy));
-  $('#heart').setAttribute('aria-label',target?.isGuest ? wanted ? 'Remove track from session' : 'Save track to session' : wanted ? 'Remove record from wantlist' : 'Add record to wantlist');
+  $('#heart').setAttribute('aria-label',wanted?'Unlike track':'Like track');
   $('#heart').disabled = !target || target.health !== 'ready' || busy;
   const warning = deadIds.has(song.vid) ? 'Video unavailable · open in YouTube or try another track' : song.conf === 'low' ? 'Probable track match' : song.conf === 'none' ? 'Track unmatched · showing the YouTube title' : '';
   $('#matchWarning').textContent = warning; $('#matchWarning').hidden = !warning;
@@ -704,12 +1011,36 @@ async function shareTrack(song) {
 }
 async function like(song) {
   if (!song || !model) return;
-  const target = actionModel(song), result = await target.toggle(song);
-  if (result) notify(target.isGuest ? result.adding ? 'Saved to this session' : 'Removed from this session' : dryRun && !fixture ? 'Dry run: no Discogs change sent.' : result.adding ? 'Added to wantlist · saved in this session' : 'Removed record from wantlist');
+  const target = actionModel(song), owner=model;
+  const before=target.session.items.findIndex(s=>trackKey(s)===trackKey(song));
+  const result = await target.toggle(song);
+  if(model!==owner)return;
+  if(result?.adding && playing.source==='session' && !playing.list.some(s=>trackKey(s)===trackKey(song)))playing.list.push(song);
+  if (result && target.error) notify(target.error,6000);
+  else if (result) notify(target.isGuest ? result.adding ? 'Saved to this session' : 'Removed from this session' : dryRun && !fixture ? 'Dry run: no Discogs change sent.' : result.adding ? 'Liked track · saved to wantlist' : result.removedRecord ? 'Removed from wantlist' : 'Track unliked · record kept');
   if (target.error) notify(target.error,10000);
-  if (playing.source === 'session') {
-    playing.list = reviewItems(); playing.index = playing.list.findIndex(s=>trackKey(s)===trackKey(playing.song));
+  if(result?.adding && !target.error){
+    library.justLiked(song);
+    const find=document.createElement('button');find.textContent='Other vinyl';find.className='vinyl-cta';
+    positionOfferPrompt();
+    find.onclick=()=>{if(model===owner)library.otherVinyl(song);};
+    $('#status').append(find);
   }
+  if(result && !result.adding && !target.error){
+    const undo=document.createElement('button');undo.textContent='Undo';
+    undo.onclick=async()=>{
+      if(model!==owner || isLiked(target,song))return;
+      undo.disabled=true;
+      await like(song);
+      const items=target.session.items;
+      const i=items.findIndex(s=>trackKey(s)===trackKey(song));
+      if(before>=0 && i>=0 && before!==i){
+        items.splice(before,0,...items.splice(i,1));target.save();
+      }
+    };
+    $('#status').append(undo);
+  }
+  renderCuts();
 }
 function unsentGuest(song) {
   return !model?.isGuest && guestSession?.has(song) && guestStatus(guestSession.session.items.find(s=>trackKey(s)===trackKey(song)), model.username) !== 'saved'
@@ -722,15 +1053,23 @@ function reviewItems() {
   return [...new Map([...guestSession.unsaved(model.username),...model.session.items].map(s=>[trackKey(s),s])).values()];
 }
 function syncGeometry() {
-  const rect = !currentModal && cards[active]?.el.querySelector('.art').getBoundingClientRect();
+  // Measure the resting position so a moving cover can't displace the glow or sound button.
+  const face=activeCard()?.querySelector('.composition');
+  if(face?.style.translate || face?.getAnimations().some(a=>a.id==='slide'))return;
+  const rect=face?.querySelector('.art')?.getBoundingClientRect();
   const size = rect ? rect.width : Math.min(240,innerWidth-56);
   const center = rect ? rect.y+rect.height/2 : innerHeight*.42;
   document.documentElement.style.setProperty('--player-center-y',center+'px');
   document.documentElement.style.setProperty('--player-art-size',size+'px');
 }
+function positionOfferPrompt(){
+  const top=$('#dock').getBoundingClientRect().top;
+  $('#status').style.setProperty('--above-player',Math.max(12,innerHeight-top+8)+'px');
+}
 new ResizeObserver(() => {
-  if (!currentModal) document.documentElement.style.setProperty('--dock-h',$('#dock').offsetHeight+'px');
-  requestAnimationFrame(syncGeometry);
+  if($('#status .vinyl-cta'))positionOfferPrompt();
+  // Only an open sheet needs to track the live height of the controls.
+  if (currentModal?.contains($('#dock'))) currentModal.style.setProperty('--panel-dock',$('#dock').offsetHeight+'px');
 }).observe($('#dock'));
 window.addEventListener('resize',()=>requestAnimationFrame(syncGeometry));
 let geometryFrame;
@@ -738,28 +1077,70 @@ $('#feed').addEventListener('scroll',()=>{
   cancelAnimationFrame(geometryFrame); geometryFrame = requestAnimationFrame(syncGeometry);
 },{passive:true});
 function updateSeek() {
-  if (!playing.song || !ready[current] || seekDragging) return;
+  if (!playing.song || !ready[current] || seekDragging || $('#dock').hidden) return;
   const total = players[current].getDuration() || playing.song.duration || 0, time = players[current].getCurrentTime() || 0;
   $('#seek').disabled = !total; $('#seek').value = total ? Math.min(1000,time/total*1000) : 0;
   $('#seekFill').style.width = (total ? Math.min(100,time/total*100) : 0)+'%';
   $('#elapsed').textContent = fmt(time); $('#duration').textContent = fmt(total); $('#seek').setAttribute('aria-valuetext',`${fmt(time)} of ${fmt(total)}`);
 }
 $('#seek').addEventListener('input', () => {
-  seekDragging = true; const total = players[current]?.getDuration() || 0, time = Number($('#seek').value)/1000*total;
+  seekDragging = true; const total = players[current]?.getDuration() || playing.song?.duration || 0, time = Number($('#seek').value)/1000*total;
   $('#seekFill').style.width = Number($('#seek').value)/10+'%'; $('#elapsed').textContent = fmt(time);
 });
 $('#seek').addEventListener('change', () => {
-  const total = players[current]?.getDuration() || 0; players[current]?.seekTo(Number($('#seek').value)/1000*total,true); seekDragging = false; updateSeek();
+  const total = players[current]?.getDuration() || playing.song?.duration || 0; players[current]?.seekTo(Number($('#seek').value)/1000*total,true); seekDragging = false; updateSeek();
 });
-$('#seek').addEventListener('pointercancel', () => { seekDragging = false; updateSeek(); });
+// Map the full touch surface to the song, including the gutter around the thin rail.
+const slider = $('#seek');
+let pointer = null;
+function cancelScrub() {
+  if (pointer !== null && slider.hasPointerCapture(pointer)) slider.releasePointerCapture(pointer);
+  pointer = null; seekDragging = false;
+  slider.classList.remove('scrubbing');
+}
+function scrub(event) {
+  const box = slider.getBoundingClientRect();
+  slider.value = Math.max(0,Math.min(1000,(event.clientX-box.left)*1000/box.width));
+  slider.dispatchEvent(new Event('input'));
+}
+slider.onpointerdown = event => {
+  if (event.button !== 0 || !event.isPrimary || slider.disabled || !ready[current]) return;
+  event.preventDefault();
+  slider.focus({preventScroll:true});
+  pointer = event.pointerId; slider.setPointerCapture(pointer);
+  slider.classList.add('scrubbing'); scrub(event);
+};
+slider.onpointermove = event => { if (pointer === event.pointerId) scrub(event); };
+slider.onpointerup = event => {
+  if (event.pointerId !== pointer) return;
+  scrub(event); cancelScrub(); slider.dispatchEvent(new Event('change'));
+};
+slider.onlostpointercapture = slider.onpointercancel = event => {
+  if (pointer === event.pointerId) { cancelScrub(); updateSeek(); }
+};
+window.addEventListener('blur',cancelScrub);
 setInterval(updateSeek,250);
 
+const library = setupLibrary({
+  storage:cache,
+  getModel:()=>model,reviewItems,loadRelease,getCatalogue:(path,priority)=>api.get(path,priority),connect:openSetup,like,actionModel,
+  busy:()=>guestSession.syncing,notice:notify,
+  artwork:value=>https(value) || (fixture && value?.startsWith('tests/') ? value : ''),
+  isPlaying:song=>playing.source!=='feed' && playing.song?.vid===song.vid && ready[current] && players[current].getPlayerState()===1,
+  play:song=>{
+    const list=reviewItems(), i=list.findIndex(s=>trackKey(s)===trackKey(song));
+    if(i<0) startReview([song],0,'library',0);
+    else startReview(list,i,'session',0);
+    renderSession();
+  }
+});
 function renderSession() {
   if (!model) return;
+  library.refresh();
   const items = reviewItems(), records = new Set(items.map(s=>s.wantedReleaseId || s.releaseId)).size;
   const remaining = model.isGuest ? items.length : guestSession.unsaved(model.username).length;
   $('#sessionConnection').textContent = model.isGuest ? 'Guest session · saved on this device' : 'Connected as @' + model.username;
-  $('#sessionCopy').textContent = model.isGuest ? 'Your finds stay in this browser. Releases may also be saved to Crate’s shared wantlist. Add your own token to save these finds to your Discogs.' : remaining ? 'Your guest finds are kept here until they can be saved to your account.' : 'Saved to your Discogs wantlist. Listen again, or remove a record.';
+  $('#sessionCopy').textContent = model.isGuest ? 'Your finds stay in this browser. Releases may also be saved to Crate’s shared wantlist. Add your own token to save these finds to your Discogs.' : remaining ? 'Your guest finds are kept here until they can be saved to your account.' : 'Hearts save individual tracks in your Discogs wantlist notes.';
   $('#syncGuest').hidden = !remaining;
   $('#syncGuest').textContent = model.isGuest ? 'Save to my Discogs' : guestSession.syncing ? 'Saving finds…' : 'Save remaining guest finds';
   $('#syncGuest').disabled = guestSession.syncing || model.health === 'loading';
@@ -769,11 +1150,12 @@ function renderSession() {
   $('#sessionError').hidden = !$('#sessionError').textContent;
   $('#retryWants').hidden = model.health !== 'unknown'; $('#newSession').disabled = model.pending.size > 0 || guestSession.syncing;
   if (currentModal !== $('#session')) return;
+  renderPlayButton(items);
   // Keep focused controls stable while playback events update the row state.
   const signature = JSON.stringify([items.map(s=>[trackKey(s),actionModel(s).busy(s),actionModel(s).has(s),s.sync]),model.health,model.username,guestSession.syncing,playing.song?.vid,playing.source,ready[current] ? players[current].getPlayerState() : 0]);
   if ($('#sessionRows').dataset.signature === signature) return;
   const focused = $('#sessionRows').contains(document.activeElement) ? document.activeElement : null;
-  const focusKind = focused?.hasAttribute('data-play') ? 'data-play' : focused?.hasAttribute('data-remove') ? 'data-remove' : null;
+  const focusKind = ['data-play','data-remove','data-vinyl'].find(key=>focused?.hasAttribute(key));
   const focusIndex = focusKind ? focused.getAttribute(focusKind) : null;
   $('#sessionRows').dataset.signature = signature;
   if (!items.length) {
@@ -782,20 +1164,13 @@ function renderSession() {
     if (focused) $('#sessionRows button').focus({preventScroll:true});
     return;
   }
-  $('#sessionRows').innerHTML = items.map((song,index) => {
-    const target = actionModel(song), shared = target.isGuest ? 0 : items.filter(s=>s.wantedReleaseId===song.wantedReleaseId).length;
-    const status = target.isGuest && !model.isGuest ? guestStatus(song,model.username) === 'failed' ? 'Not saved · retry available' : 'Waiting to save' : '';
-    const isPlaying = playing.source==='session' && playing.song?.vid===song.vid && ready[current] && players[current].getPlayerState()===1;
-    return `<div class="find-row"><button class="find-play ${isPlaying?'playing':''}" data-play="${index}" aria-label="${isPlaying?'Pause':'Replay'} ${esc(song.trackTitle||song.videoTitle)}"><span class="find-art">${https(song.cover) || (fixture && song.cover?.startsWith('tests/')) ? `<img src="${esc(song.cover)}" alt="" loading="lazy">` : ''}<span class="replay-badge">${isPlaying?'Ⅱ':'<img src="assets/icons/play.svg" width="14" height="14" alt="">'}</span></span><span class="find-info"><b>${esc(song.trackTitle||song.videoTitle)}</b><span>${esc(song.artist)}</span><span>${esc(song.releaseTitle)}</span>${status?`<span class="record-note">${status}</span>`:''}${shared>1?`<span class="record-note">${shared} tracks share this record · removal affects all of them</span>`:''}</span></button><button class="like on" data-remove="${index}" aria-label="Remove ${esc(song.releaseTitle)} from ${target.isGuest?'this session':'wantlist'}" aria-busy="${target.busy(song)}" ${target.busy(song)||target.health!=='ready'||guestSession.syncing?'disabled':''}><img src="assets/icons/heart-filled.svg" width="24" height="24" alt=""></button></div>`;
-  }).join('');
-  $('#sessionRows').querySelectorAll('[data-play]').forEach(button => { button.onclick = () => { const list=reviewItems(),index=Number(button.dataset.play); replay(list[index],'session',list,index); renderSession(); }; });
-  $('#sessionRows').querySelectorAll('[data-remove]').forEach(button => { button.onclick = () => like(reviewItems()[Number(button.dataset.remove)]); });
+  library.sessionRows(items);
   if (focusKind) {
     const target = $(`#sessionRows [${focusKind}="${focusIndex}"]:not(:disabled)`) || $(`#sessionRows [data-play="${focusIndex}"]`) || $('#closeSession');
     target.focus({preventScroll:true});
   }
 }
-$('#sessionButton').onclick = () => { if (!model) return; show($('#session')); renderSession(); };
+$('#sessionButton').onclick = () => { if (!model) return; rememberReview();renderHistory();library.open(); show($('#session')); renderSession(); };
 $('#retryWants').onclick = loadWants;
 $('#syncGuest').onclick = async () => {
   if (model.isGuest) return openSetup();
@@ -803,34 +1178,30 @@ $('#syncGuest').onclick = async () => {
   await loadWants(); if (model.health === 'ready') await guestSession.syncTo(model);
   renderDock(); renderSession();
 };
-$('#newSession').onclick = () => { if (guestSession.syncing || !model?.reset()) return; if (!model.isGuest) guestSession.reset(); if (playing.source==='session') { playing.list=[]; playing.index=-1; } renderSession(); notify('New session started. Your wantlist is unchanged.'); };
+$('#newSession').onclick = () => { if (guestSession.syncing || !model?.reset()) return; if (!model.isGuest) guestSession.reset(); if(reviewOpen)exitReview();storage.set(resumeKey(),null); renderSession(); notify('New session started. Your wantlist is unchanged.'); };
 
 async function openRelease(song) {
   releaseSong = song;
-  let rel = fixture ? fixtureData.releases.get(song.releaseId) : explorer?.releases.get(song.releaseId)?.rel;
-  if (!rel) rel = (await cache.get('r:'+song.releaseId))?.v;
-  if (!rel) { notify('Loading release…'); try { rel = await api.get('/releases/'+song.releaseId,3); } catch { return notify('Couldn’t load this release. Try again.'); } }
-  const tracks = flattenTracks(rel.tracklist), candidates = (rel.videos || []).map(v=>({v,id:ytId(v.uri),match:matchTrack(v,rel)})).filter(v=>v.id&&v.v.embed!==false);
-  const songs = releaseToSongs(rel,null,{seenVid:new Set(),seenKey:new Set(),stats:{}});
-  const rows = tracks.map(track => {
-    const video = candidates.find(v=>v.match.track===track);
-    const matched = video && songs.find(s=>s.vid===video.id);
-    return {track,song:matched};
-  });
-  const used = new Set(rows.filter(r=>r.song).map(r=>r.song.vid));
-  rows.push(...songs.filter(s=>!used.has(s.vid)).map(s=>({track:{title:s.videoTitle,position:'',duration:fmt(s.duration)},song:s})));
+  const request=++openGeneration;
+  let rel;
+  try { rel=await loadRelease(song.releaseId); }catch{}
+  if(request!==openGeneration || playing.song!==song || currentModal)return;
+  if(!rel)return notify('Couldn’t load this release. Try again.');
+  const rows=releaseRows(rel,song,blocked);
   const list = rows.filter(r=>r.song).map(r=>r.song);
-  $('#releaseContent').innerHTML = `<div class="sheet-heading"><div><p class="eyebrow">BEHIND THE TRACK</p><h2>Explore the record</h2></div><button class="close" id="closeRelease" aria-label="Close release details">×</button></div><div class="release-head"><div class="art">${artHTML(song)}</div><div class="release-copy"><h3>${esc(artistString(rel.artists))}</h3><p>${esc(rel.title)}</p><p>${esc([song.label,rel.year,rel.country].filter(Boolean).join(' · '))}</p><p>${esc((rel.styles||rel.genres||[]).join(', '))}</p></div></div><div class="release-actions"><button class="pill" id="releaseLike">${model.has(song)?'Remove from wantlist':'Add to wantlist'}</button><a href="${esc(https(rel.uri)||'https://www.discogs.com/release/'+song.releaseId)}" target="_blank" rel="noopener noreferrer">Open on Discogs ↗</a></div><ul class="tracklist">${rows.map((row,index)=>`<li>${row.song?`<button data-track="${index}" class="${playing.song?.vid===row.song.vid?'now':''}">`:'<div class="unavailable">'}<span class="pos">${esc(row.track.position)}</span><span class="track-title">${esc(row.track.title)}</span><span class="time">${esc(row.track.duration||'')}</span>${row.song?'<img src="assets/icons/play.svg" width="14" height="14" alt="">':''}${row.song?'</button>':'</div>'}</li>`).join('')}</ul>${!list.length?'<p class="small">No playable videos linked on this release.</p>':''}`;
+  $('#releaseContent').innerHTML = `<div class="sheet-heading"><div><p class="eyebrow">BEHIND THE TRACK</p><h2>Explore the record</h2></div><button class="close" id="closeRelease" aria-label="Close release details">×</button></div><div class="release-head"><div class="art">${artHTML(song)}</div><div class="release-copy"><h3>${esc(artistString(rel.artists))}</h3><p>${esc(rel.title)}</p><p>${esc([song.label,rel.year,rel.country].filter(Boolean).join(' · '))}</p><p>${esc((rel.styles||rel.genres||[]).join(', '))}</p></div></div><div class="release-actions"><button class="pill" id="releaseLike">Like this track</button><a href="${esc(https(rel.uri)||'https://www.discogs.com/release/'+song.releaseId)}" target="_blank" rel="noopener noreferrer">Open on Discogs ↗</a></div><ul class="tracklist">${rows.map((row,index)=>`<li>${row.song?`<button data-track="${index}" class="${playing.song?.vid===row.song.vid?'now':''}">`:'<div class="unavailable">'}<span class="pos">${esc(row.track.position)}</span><span class="track-title">${esc(row.track.title)}</span><span class="time">${esc(row.track.duration||'')}</span>${row.song?'<img src="assets/icons/play.svg" width="14" height="14" alt="">':''}${row.song?'</button>':'</div>'}</li>`).join('')}</ul>${!list.length?'<p class="small">No playable videos linked on this release.</p>':''}`;
   wireArt($('#releaseContent .art')); show($('#release'));
   renderDock();
   $('#closeRelease').onclick = hide;
-  $('#releaseLike').onclick = async () => { await like(song); renderDock(); };
+  $('#releaseLike').onclick = async () => { await like(releaseSong); renderDock(); };
   $('#releaseContent').querySelectorAll('[data-track]').forEach(button => { button.onclick = () => {
     const s = rows[Number(button.dataset.track)].song; replay(s,'release',list,list.indexOf(s));
     $('#releaseContent').querySelectorAll('[data-track]').forEach(b=>b.classList.toggle('now',b===button));
   }; });
 }
 document.addEventListener('keydown', event => {
+  if (library.detailsOpen()) return;
+  if (!currentModal && event.key==='Escape' && reviewOpen){event.preventDefault();exitReview();return;}
   if (currentModal && event.key === 'Escape') { event.preventDefault(); hide(); return; }
   if (currentModal && event.key === 'Tab') {
     const controls = [...currentModal.querySelectorAll('button:not(:disabled),a[href],input:not(:disabled),select,summary')].filter(el=>el.getClientRects().length);
@@ -839,10 +1210,14 @@ document.addEventListener('keydown', event => {
     else if (!event.shiftKey && (document.activeElement === last || !currentModal.contains(document.activeElement))) { event.preventDefault(); first?.focus(); }
     return;
   }
+  if(!currentModal && event.target===$('#chip') && ['ArrowLeft','ArrowRight'].includes(event.key)){
+    event.preventDefault();stepCut(event.key==='ArrowRight'?1:-1);return;
+  }
   if (event.target.matches('input,select,textarea,button,a') || event.ctrlKey || event.metaKey || event.altKey) return;
   if (event.key === ' ') { event.preventDefault(); togglePlay(); }
   else if (event.key.toLowerCase() === 'l') like(playing.song);
   else if (event.key.toLowerCase() === 'm' && ready[current]) { soundOn=!soundOn; soundOn?players[current].unMute():players[current].mute(); updateSound(); }
+  else if (!currentModal && ['ArrowLeft','ArrowRight'].includes(event.key)) {event.preventDefault();stepCut(event.key==='ArrowRight'?1:-1);}
   else if (!currentModal && ['ArrowDown','j'].includes(event.key)) { event.preventDefault(); go(1); }
   else if (!currentModal && ['ArrowUp','k'].includes(event.key)) { event.preventDefault(); go(-1); }
   else if (!currentModal && event.key.toLowerCase() === 'e' && playing.song) openRelease(playing.song);
@@ -864,11 +1239,12 @@ async function boot() {
     return;
   }
   initYouTube(); api = catalogue; model = guestSession; renderSession();
-  const token = localStorage.getItem('dx_token'), username = storage.get('dx_user','');
+  let token; try { token = localStorage.getItem('dx_token'); } catch { /* private browsing */ }
+  const username = storage.get('dx_user','');
   if (token && username) connect(token,username);
   if (share) startShared();
-  else if (token && username) { if (opts.style || opts.genre || opts.label) start(); else { showHome(); openPick(); } }
-  else if (storage.get('dx_opts', null)) start(); else { showHome(); openPick(); }
+  else if (token && username) { if (storage.get('dx_opts',null)||opts.style || opts.genre || opts.label) start(true); else { showHome(); openPick(); } }
+  else if (storage.get('dx_opts', null)) start(true); else { showHome(); openPick(); }
   if (dryRun) notify('Dry run: wantlist changes are simulated.',10000);
 }
 boot().catch(() => { notify('Couldn’t start Crate. Reload to try again.',10000); window.crateBooted = false; window.crateBootFailed?.(); });

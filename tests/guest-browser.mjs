@@ -1,3 +1,4 @@
+import {assertNoStock} from './stock-browser.js';
 // Real startup/session UI with deterministic endpoints. No real credentials or remote writes.
 import assert from 'node:assert/strict';
 import {mkdir,writeFile,readFile} from 'node:fs/promises';
@@ -12,6 +13,7 @@ const results=[],errors=[],shared=new Set();
 async function check(name,fn){await fn();results.push(name);console.log('PASS '+name);}
 async function setup({existing=false,unavailable=false,dry=false}={}) {
   const context=await browser.newContext({viewport:{width:402,height:874},reducedMotion:'reduce'}),page=await context.newPage();page.setDefaultTimeout(15000);
+  const notes=new Map([[11001,'Check price']]);
   const accounts=new Map([['alice',new Map(existing?[[11001,501],[1003,503]]:[])],['bob',new Map()]]),writes=[],personalReads=[],fail=new Set();
   page.on('pageerror',e=>errors.push(e.message));
   if(existing)await context.addInitScript(item=>{
@@ -27,24 +29,45 @@ async function setup({existing=false,unavailable=false,dry=false}={}) {
     else if(url.hostname==='images.example.test')return route.fulfill({contentType:'image/png',body:await readFile(new URL('./reference-cover.png',import.meta.url))});
     else if(url.hostname==='api.discogs.com') {
       const token=request.headers().authorization?.replace('Discogs token=',''),user=token==='token-alice'?'alice':token==='token-bob'?'bob':null;
-      if(token==='test-shared-token') {
-        if(url.pathname==='/database/search') {
-          if(unavailable)return route.fulfill({status:403,contentType:'application/json',body:'{}'});
-          body={pagination:{pages:1,items:2},results:songs.slice(0,2).map(s=>({id:s.releaseId,master_id:s.masterId,type:'release',title:s.artist+' - '+s.releaseTitle,cover_image:'https://images.example.test/cover.png'}))};
-        } else if(url.pathname.startsWith('/releases/'))body=releases.get(Number(url.pathname.split('/').at(-1)));
+      if(dry)assert.equal(request.method(),'GET');
+      if(url.pathname==='/database/search') {
+        // A slow cache can cause a fresh public search after account restore.
+        assert.ok(user || token==='test-shared-token');
+        assert.equal(request.method(),'GET');
+        assert.equal(url.searchParams.get('format'),'Vinyl');
+        if(unavailable)return route.fulfill({status:403,contentType:'application/json',body:'{}'});
+        body={pagination:{pages:1,items:2},results:songs.slice(0,2).map(s=>({id:s.releaseId,master_id:s.masterId,type:'release',title:s.artist+' - '+s.releaseTitle,cover_image:'https://images.example.test/cover.png'}))};
+      }
+      else if(token==='test-shared-token') {
+        if(url.pathname.startsWith('/releases/'))body=releases.get(Number(url.pathname.split('/').at(-1)));
         else if(url.pathname==='/oauth/identity')body={username:'throwaway'};
         else if(/^\/users\/throwaway\/wants\/\d+$/.test(url.pathname)) {assert.equal(request.method(),'PUT');shared.add(Number(url.pathname.split('/').at(-1)));body={};}
         else throw Error('Guest requested an unsupported shared account endpoint');
       }
       else if(url.pathname==='/oauth/identity') {body=user?{username:user}:{};status=user?200:401;}
+      else if(user && request.method()==='GET' && /^\/releases\/[1-9]\d*$/.test(url.pathname)) {
+        // Restored likes can read public tracklists with the current catalogue client.
+        body=releases.get(Number(url.pathname.split('/').at(-1)));
+        if(!body){body={};status=404;}
+      }
       else {
         assert.ok(user,'personal requests require a verified personal token');
-        assert.ok(url.pathname.startsWith('/users/'+user+'/'),'token cannot target a different account');
-        if(request.method()==='GET') {personalReads.push(url.pathname);body={pagination:{pages:1},wants:[...accounts.get(user)].map(([id,master_id])=>({id,basic_information:{master_id}}))};}
-        else {
-          const id=Number(url.pathname.split('/').at(-1));writes.push({method:request.method(),user,id});
+        assert.ok(url.pathname.startsWith('/users/'+user+'/'),'token cannot target a different account '+request.method()+' '+url.pathname);
+        const id=Number(url.pathname.split('/').at(-1));
+        if(request.method()==='GET') {
+          personalReads.push(url.pathname);
+          body=id?{id,notes:notes.get(id)||''}:{pagination:{pages:1},wants:[...accounts.get(user)].map(([id,master_id])=>({id,notes:notes.get(id)||'',basic_information:{master_id}}))};
+        } else {
+          writes.push({method:request.method(),user,id});
           if(fail.has(id)) {status=403;body={};}
-          else {if(request.method()==='PUT')accounts.get(user).set(id,releases.get(id)?.master_id || 0);else accounts.get(user).delete(id);body={};}
+          else {
+            assert.equal(request.headers()['content-type'],'application/json');
+            const value=request.postDataJSON().notes;
+            assert.match(value,/Crate Swipe ♥ [AB]1/);
+            if(request.method()==='PUT') accounts.get(user).set(id,releases.get(id)?.master_id || 0);
+            else {assert.equal(request.method(),'POST');assert.match(value,/^Check price\nCrate Swipe/);}
+            notes.set(id,value);body={};
+          }
         }
       }
     } else return route.abort();
@@ -70,9 +93,10 @@ try {
       await page.locator('#sessionButton').click();assert.equal(await page.locator('[data-play]').count(),1);assert.equal(t.personalReads.length,0);
       await page.locator('[data-play="0"]').click();await page.locator('#seek').fill('500');
       const track=await page.locator('#track').innerText(),time=await page.locator('#elapsed').innerText();
-      await page.locator('#syncGuest').click();await page.locator('#closeSetup').click();
+      await page.locator('#sessionButton').click();await page.locator('#syncGuest').click();await page.locator('#closeSetup').click();
       assert.equal(await page.locator('#session').isVisible(),true);assert.equal(await page.locator('#track').innerText(),track);assert.equal(await page.locator('#elapsed').innerText(),time);
       await page.screenshot({path:output+'guest-review-mobile.png'});
+      await assertNoStock(page);
       await page.reload();await page.locator('#dock').waitFor({state:'visible'});await page.locator('#sessionButton').click();assert.equal(await page.locator('[data-play]').count(),1);
       await page.locator('#closeSession').click();await page.locator('#chip').click();await page.locator('#y1').fill('2002');await page.locator('#goBtn').click();
       await page.locator('#dock').waitFor({state:'visible'});await page.locator('#sessionButton').click();assert.equal(await page.locator('[data-play]').count(),1);
@@ -88,7 +112,8 @@ try {
       await likeTwo(page);await connect(page,'bad-token');await page.locator('#saveTok:not(:disabled)').waitFor();assert.equal(await page.locator('#setup').isVisible(),true);assert.equal(t.writes.length,0);
       await page.locator('#tok').fill('token-alice');await page.locator('#saveTok').click();await page.locator('#session').waitFor({state:'visible'});
       assert.equal(await page.locator('[data-play]').count(),3);assert.equal(await page.locator('#syncGuest').isVisible(),false);
-      assert.deepEqual(t.writes,[{method:'PUT',user:'alice',id:1002}]);assert.equal(t.accounts.get('alice').has(11001),true);
+      assert.deepEqual(t.writes.slice().sort((a,b)=>a.id-b.id),[{method:'PUT',user:'alice',id:1002},{method:'POST',user:'alice',id:11001}]);assert.equal(t.accounts.get('alice').has(11001),true);
+      await assertNoStock(page);
       await page.reload();await page.locator('#sessionButton').click();await page.waitForFunction(()=>document.querySelectorAll('[data-play]').length===3);
       await page.screenshot({path:output+'guest-synced-mobile.png'});
       await page.locator('#closeSession').click();await page.locator('#chip').click();await page.locator('#changeTok').click();await page.locator('#tok').fill('token-bob');await page.locator('#saveTok').click();
@@ -96,7 +121,7 @@ try {
       await page.waitForFunction(()=>document.querySelector('#sessionConnection').textContent==='Connected as @bob');
       await page.locator('#syncGuest').waitFor({state:'hidden'});
       assert.equal(await page.locator('[data-play]').count(),2);assert.deepEqual([...t.accounts.get('bob').keys()].sort(),[1001,1002]);
-      assert.ok(t.writes.every(w=>w.method==='PUT'));
+      assert.ok(t.writes.filter(w=>w.user==='bob').every(w=>w.method==='PUT'));
     } finally {await t.context.close();}
   });
   await check('partial personal sync survives reload and retries only failed records',async()=>{
@@ -105,11 +130,24 @@ try {
       await likeTwo(page);await connect(page,'token-alice');await page.locator('#session').waitFor({state:'visible'});
       assert.equal(await page.locator('[data-play]').count(),2);assert.equal(await page.locator('#syncGuest').isVisible(),true);
       assert.match(await page.locator('#sessionRows').innerText(),/Not saved/);
+      await assertNoStock(page);
       await page.reload();await page.locator('#sessionButton').click();await page.waitForFunction(()=>document.querySelectorAll('[data-play]').length===2);
       t.fail.clear();await page.locator('#syncGuest').click();await page.locator('#syncGuest').waitFor({state:'hidden'});
       assert.equal(t.writes.filter(w=>w.id===1001).length,1);assert.equal(t.writes.filter(w=>w.id===1002).length,2);assert.ok(t.writes.every(w=>w.method==='PUT'));
       await page.locator('#newSession').click();assert.equal(await page.locator('[data-play]').count(),0);assert.equal(t.accounts.get('alice').size,2);
     } finally {await t.context.close();}
+  });
+  await check('dry run simulates guest sync and unlike without writing to either account',async()=>{
+    const t=await setup({dry:true}),{page}=t,prior=[...shared];
+    try{
+      await likeTwo(page);await connect(page,'token-alice');await page.locator('#session').waitFor({state:'visible'});
+      await page.locator('[data-library="vinyl"]').click();
+      assert.equal(await page.locator('#libraryRows .find-row').count(),2);
+      await assertNoStock(page);
+      await page.locator('#libraryRows .like').first().click();
+      await page.waitForFunction(()=>document.querySelectorAll('#libraryRows .find-row').length===1);
+      assert.equal(t.writes.length,0);assert.deepEqual([...shared],prior);
+    }finally{await t.context.close();}
   });
   await check('unavailable shared access gives an actionable connection path without erasing finds',async()=>{
     const t=await setup({unavailable:true}),{page}=t;

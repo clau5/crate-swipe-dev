@@ -1,15 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {SessionDiscoveries, trackKey} from '../session.js';
+import {SessionDiscoveries, trackKey, noteFor} from '../session.js';
 function store() { const data=new Map(); return {get:(k,d)=>data.has(k)?structuredClone(data.get(k)):d,set:(k,v)=>data.set(k,structuredClone(v))}; }
 const song={releaseId:10,masterId:100,vid:'aaaaaaaaaaa',trackTitle:'One',position:'A1',conf:'high'};
 function setup(request=async()=>({}),storage=store(),user='test') {return new SessionDiscoveries(user,storage,request);}
 
 test('like writes immediately, persists track and removes its record on unlike',async()=>{
-  const calls=[],storage=store(),m=setup(async(...args)=>calls.push(args),storage); await m.refresh(async()=>[]);
+  const calls=[],storage=store(),m=setup(async(...args)=>{calls.push(args);return {id:10,notes:noteFor(song)};},storage); await m.refresh(async()=>[]);
   await m.toggle(song); assert.equal(calls[0][0],'PUT');assert.match(calls[0][1],/wants\/10$/);assert.equal(m.session.items.length,1);
   const restored=setup(undefined,storage);assert.equal(restored.session.items.length,1);assert.equal(restored.has(song),true);
-  await m.toggle(song);assert.equal(calls[1][0],'DELETE');assert.equal(m.session.items.length,0);assert.equal(m.has(song),false);
+  await m.toggle(song);assert.equal(calls[1][0],'GET');assert.equal(calls[2][0],'DELETE');assert.equal(m.session.items.length,0);assert.equal(m.has(song),false);
 });
 test('reset clears only local discoveries and keeps remote wants',async()=>{
   const calls=[],m=setup(async(...args)=>calls.push(args));await m.refresh(async()=>[]);await m.toggle(song);m.reset();
@@ -37,10 +37,41 @@ test('same master mutations are guarded, including alternate pressings',async()=
   let resolve;const calls=[];const m=setup((...args)=>{calls.push(args);return new Promise(r=>resolve=r);});await m.refresh(async()=>[]);
   const first=m.toggle(song);assert.equal(await m.toggle({...song,releaseId:11}),false);assert.equal(m.reset(),false);resolve({});await first;assert.equal(calls.length,1);
 });
-test('removal targets the actual wanted pressing and removes all linked session tracks only',async()=>{
-  const calls=[],m=setup(async(...args)=>calls.push(args));await m.refresh(async()=>[{id:11,masterId:100},{id:12,masterId:100}]);
-  m.session.items=[{...song,wantedReleaseId:11},{...song,vid:'bbbbbbbbbbb',position:'B1',wantedReleaseId:11},{...song,releaseId:12,wantedReleaseId:12}];
-  await m.toggle(m.session.items[0]);assert.match(calls[0][1],/wants\/11$/);assert.equal(m.session.items.length,1);assert.equal(m.wanted.has(12),true);
+test('unliking one track preserves other likes, user notes and alternate pressings',async()=>{
+  const calls=[],other={...song,position:'B1',trackTitle:'Two',vid:'bbbbbbbbbbb'};
+  let notes='Gift idea';
+  const m=setup(async(method,path,priority,body)=>{
+    calls.push({method,path});
+    if (method==='POST') notes=body.notes;
+    return {id:11,notes};
+  });
+  await m.refresh(async()=>[{id:11,masterId:100,notes},{id:12,masterId:100,notes:''}]);
+  await m.toggle(song); notes+='\nExternal edit';
+  await m.toggle(other);
+  assert.equal(notes,'Gift idea\n'+noteFor(song)+'\nExternal edit\n'+noteFor(other));
+  await m.toggle(song);
+  assert.equal(notes,'Gift idea\nExternal edit\n'+noteFor(other));
+  assert.equal(m.session.items.length,1);assert.equal(m.liked(other),true);
+  await m.toggle(other);assert.equal(notes,'Gift idea\nExternal edit');
+  assert.equal(m.wanted.size,2);
+  assert.ok(calls.every(c=>c.method!=='DELETE' && c.path.endsWith('/11')));
+});
+test('a failed fresh read cannot overwrite remote notes',async()=>{
+  const calls=[],m=setup(async(method)=>{calls.push(method);return {};});
+  await m.refresh(async()=>[{id:10,notes:'existing'}]);assert.equal(await m.toggle(song),false);
+  assert.deepEqual(calls,['GET']);assert.equal(m.has(song),true);
+});
+test('two tracks on one newly wanted disc use one PUT, a note update and safe last unlike',async()=>{
+  const calls=[],other={...song,position:'B1',trackTitle:'Two',vid:'bbbbbbbbbbb'};
+  let notes='';
+  const m=setup(async(method,path,p,body)=>{
+    calls.push(method); if(body) notes=body.notes;
+    return {id:10,notes};
+  });
+  await m.refresh(async()=>[]);await m.toggle(song);await m.toggle(other);
+  assert.equal(notes,noteFor(song)+'\n'+noteFor(other));
+  await m.toggle(other);assert.equal(notes,noteFor(song));await m.toggle(song);
+  assert.deepEqual(calls,['PUT','GET','POST','GET','POST','GET','DELETE']);
 });
 test('successful refresh reconciles externally removed records, failed refresh preserves them',async()=>{
   const m=setup();await m.refresh(async()=>[]);await m.toggle(song);await m.refresh(async()=>{throw Error('offline');});
@@ -65,4 +96,22 @@ test('browser storage failure is surfaced without undoing a successful remote ad
 test('malformed cached wantlist data is discarded safely',()=>{
   const m=setup(undefined,{get:(k,d)=>k.startsWith('crate_wants')?{broken:true}:d,set:()=>true});
   assert.equal(m.wanted.size,0);assert.equal(m.health,'unknown');
+});
+test('a cleared remote marker or an added rating keeps the wanted record',async()=>{
+  for (const fresh of [{notes:''},{notes:noteFor(song),rating:4}]) {
+    const calls=[],m=setup(async method=>{calls.push(method);return {id:10,...fresh};});
+    await m.refresh(async()=>[]);await m.toggle(song);await m.toggle(song);
+    assert.ok(!calls.includes('DELETE'));assert.equal(m.liked(song),false);
+    assert.equal(m.has(song),true);
+  }
+});
+test('removing a marker keeps multiline personal notes including their line endings',async()=>{
+  let notes='Gift idea\r\nCheck the sleeve';
+  const m=setup(async(method,path,p,body)=>{
+    if(method==='POST') notes=body.notes;
+    return {id:10,notes};
+  });
+  await m.refresh(async()=>[{id:10,notes}]);
+  await m.toggle(song);await m.toggle(song);
+  assert.equal(notes,'Gift idea\r\nCheck the sleeve');
 });

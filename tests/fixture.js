@@ -11,15 +11,48 @@ export const releases = new Map(songs.map(s=>[s.releaseId,{
   videos:[{title:s.videoTitle,uri:'https://www.youtube.com/watch?v='+s.vid,duration:229,embed:true},
     {title:s.artist+' - Second thoughts',uri:'https://www.youtube.com/watch?v=eeeeeeeeeee',duration:260,embed:true}]
 }]));
+// Only enabled by the local shopping flow tests.
+function setupBuyingReleases() {
+    const sample=releases.get(1001);
+    const alt={...sample,id:3001,year:2025,title:'Midnight Sampler',artists:[{name:'Various'}],
+      formats:[{name:'Vinyl',descriptions:['Compilation']}],
+      tracklist:[{position:'C1',title:'Tried and true',artists:sample.artists}],
+      labels:[{name:'Archive',catno:'LATE25'}],videos:[]};
+    releases.set(3001,alt);
+    releases.set(3002,{...alt,id:3002,title:'Different mix',tracklist:[{...alt.tracklist[0],title:'Tried and true (Dub)'}]});
+}
+function buyingResponse(path) {
+  if(path.startsWith('/database/search?')){
+    return {results:[3001,3002].map(id=>({id,type:'release',format:['Vinyl']})),pagination:{pages:1}};
+  }
+  if(path.startsWith('/marketplace/stats/'))return {num_for_sale:4,lowest_price:{currency:'EUR',value:path.includes('/3001?')?7:29}};
+  if(path.includes('/inventory?')){
+    const username=path.split('/')[2],ids=username==='store'?[3001,1002,1002]:[1001];
+    return {pagination:{page:1,pages:1},listings:ids.map((id,i)=>({
+      id:500+i+(username==='store'?0:10),status:'For Sale',condition:'Very Good Plus (VG+)',
+      release:{id,format:'12", EP',title:releases.get(id).title,artist:releases.get(id).artists[0].name},
+      price:{currency:'EUR',value:[7,9,16][i]},seller:{username}
+    }))};
+  }
+}
 export function createAPI(params) {
+  if(params.has('buying'))setupBuyingReleases();
   let wanted = new Map(JSON.parse(localStorage.getItem('crate_fixture_remote')||'[]'));
+  const notes = JSON.parse(localStorage.getItem('fixtureNotes') || '{}');
   const calls = [], failed = new Set();
-  return {calls,count:0,async req(method,path) {
-    this.count++; calls.push({method,path}); await new Promise(resolve=>setTimeout(resolve,40));
+  return {calls,count:0,async req(method,path,priority,payload) {
+    this.count++; calls.push({method,path,payload}); await new Promise(resolve=>setTimeout(resolve,40));
+    if(method==='GET' && params.has('buying')){
+      const result=buyingResponse(path);if(result)return result;
+    }
     const kind = method==='PUT'?'add':method==='DELETE'?'remove':'refresh';
     if (params.get('fail') === kind && !failed.has(kind)) {failed.add(kind);throw Error('Simulated '+kind+' failure');}
-    if (path.includes('/wants?')) return {pagination:{pages:1},wants:[...wanted].map(([id,master_id])=>({id,basic_information:{master_id}}))};
+    if (path.includes('/wants?')) return {pagination:{pages:1},wants:[...wanted].map(([id,master_id])=>({id,notes:notes[id]||'',basic_information:{...releases.get(id),master_id}}))};
     const id = Number(path.split('/').at(-1));
+    if (method==='GET') return {id,notes:notes[id]||''};
+    if (payload) notes[id]=payload.notes;
+    if (method==='DELETE') delete notes[id];
+    localStorage.setItem('fixtureNotes',JSON.stringify(notes));
     if (method==='PUT') wanted.set(id,songs.find(s=>s.releaseId===id)?.masterId||0);
     if (method==='DELETE') wanted.delete(id);
     localStorage.setItem('crate_fixture_remote',JSON.stringify([...wanted])); return {};
