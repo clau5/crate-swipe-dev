@@ -151,10 +151,29 @@ class Discogs{
   // requests (search + first releases) back to back and up to 3 GETs run in parallel; the long-run
   // rate stays at one call per `gap` (Discogs allows 60/min). Writes run alone, in queue order.
   constructor(token,opts={}){this.token=token;this.gap=opts.gap||1100;this.burst=opts.burst??6;this.parallel=opts.parallel||3;
+    this.readTimeout=opts.readTimeout??10000;
     this.tokens=this.burst;this.refilled=Date.now();this.active=0;this.writing=false;this.timer=null;this.q=[];this.dry=!!opts.dryRun;this.ua=opts.userAgent;this.count=0;this.dryLog=[];
     this.onAuthError=opts.onAuthError||(()=>{});this.onRateLimit=opts.onRateLimit||(()=>{});}
-  req(method,path,prio=1,payload){return new Promise((res,rej)=>{this.q.push({method,path,prio,payload,res,rej});this.q.sort((a,b)=>b.prio-a.prio);this._pump();});}
-  get(p,prio){return this.req('GET',p,prio);}
+  req(method,path,prio=1,payload){
+    // Public reads have one deadline including queueing, retries and body download.
+    // Never abandon an account write which could already have been saved.
+    const bounded=method==='GET' && /^\/(database\/search\?|releases\/|marketplace\/stats\/|users\/[^/]+\/inventory\?)/.test(path);
+    let timer;
+    return new Promise((res,rej)=>{
+      const job={method,path,prio,payload,res,rej};
+      if(bounded){
+        const controller=new AbortController();
+        job.signal=controller.signal;
+        timer=setTimeout(()=>{
+          controller.abort();
+          const i=this.q.indexOf(job);if(i!==-1)this.q.splice(i,1);
+          rej(new Error('Discogs read timed out'));
+        },this.readTimeout);
+      }
+      this.q.push(job);this.q.sort((a,b)=>b.prio-a.prio);this._pump();
+    }).finally(()=>clearTimeout(timer));
+  }
+  get(path,prio=1){return this.req('GET',path,prio);}
   _take(){const now=Date.now();this.tokens=Math.min(this.burst,this.tokens+(now-this.refilled)/this.gap);this.refilled=now;
     if(this.tokens>=1){this.tokens--;return 0;}return Math.ceil((1-this.tokens)*this.gap);}
   _pump(){
@@ -162,6 +181,9 @@ class Discogs{
       const job=this.q[0];
       if(this.dry&&job.method!=='GET'){this.q.shift();this.dryLog.push(job.method+' '+job.path);job.res({dryRun:true,method:job.method,path:job.path});continue;}
       const write=job.method!=='GET';if(write&&this.active)return;
+      if(job.signal && this.readAfter>Date.now()){
+        this.q.shift();job.rej(Object.assign(new Error('Discogs is busy'),{status:429,retryAt:this.readAfter}));continue;
+      }
       const wait=this._take();if(wait>0){this.timer=setTimeout(()=>{this.timer=null;this._pump();},wait);return;}
       this.q.shift();this.active++;if(write)this.writing=true;
       this._run(job).finally(()=>{this.active--;if(write)this.writing=false;this._pump();});
@@ -170,6 +192,7 @@ class Discogs{
   async _run(job){
       let tries=0;
       for(;;){
+        if(job.signal?.aborted)return;
         this.count++;
         try{
           const h={'Authorization':'Discogs token='+this.token};
@@ -179,8 +202,16 @@ class Discogs{
             h['Content-Type']='application/json';
             options.body=JSON.stringify(job.payload);
           }
-          if(job.method==='GET' && AbortSignal.timeout)options.signal=AbortSignal.timeout(15000);
+          if(job.signal)options.signal=job.signal;
+          else if(job.method==='GET' && AbortSignal.timeout)options.signal=AbortSignal.timeout(15000);
           const r=await fetch('https://api.discogs.com'+job.path,options);
+          if(job.signal?.aborted)return;
+          if(job.signal && r.status===429){
+            this.tokens=0;
+            const seconds=Number(r.headers?.get?.('Retry-After'))||10;
+            this.readAfter=Math.max(this.readAfter||0,Date.now()+Math.max(1,seconds)*1000);
+            job.rej(Object.assign(new Error('Discogs is busy'),{status:429,retryAt:this.readAfter}));break;
+          }
           if(r.status===429&&tries<6){tries++;this.tokens=0;const w=10000*tries;this.onRateLimit(w);await new Promise(x=>setTimeout(x,w));continue;}
           if(r.status===401||r.status===403&&job.path.startsWith('/oauth')){this.onAuthError(r.status);job.rej(Object.assign(new Error('auth '+r.status),{status:r.status}));break;}
           if(r.status>=500&&tries<2){tries++;await new Promise(x=>setTimeout(x,3000));continue;}
@@ -189,6 +220,10 @@ class Discogs{
           if(tries)this.onRateLimit(0);
           job.res(body);break;
         }catch(e){
+          if(job.signal){
+            if(!job.signal.aborted)job.rej(e);
+            break;
+          }
           // Discogs sends 401 (and possibly 429) without CORS headers, so the browser only sees a network error.
           // Back off like a rate limit (10 s, 20 s, 30 s) and tell the UI, then give up.
           if(tries<3){tries++;this.tokens=0;const w=10000*tries;this.onRateLimit(w,true);await new Promise(x=>setTimeout(x,w));continue;}
@@ -286,7 +321,7 @@ class Explorer{
       if(!lane.hits.length && !lane.exhausted){
         const before=lane.total;
         try{await lane._nextHits();}
-        catch(e){this.onProgress(this,e);if(e.status===401)break;await new Promise(r=>setTimeout(r,3000));}
+        catch(e){this.onProgress(this,e);if(this.stopped||e.status===401)break;await new Promise(r=>setTimeout(r,3000));}
         this.total+=lane.total-before;
       }
       if(this.stopped)break;
@@ -310,7 +345,7 @@ class Explorer{
       if(this.fetched>=this.maxReleases){this.done=true;break;}
       // keep a large candidate buffer (only 1 release needed during the first few, so the first song isn't delayed), then draw at random
       const target=this.fetched<8?1:this.hitTarget;
-      if(this.hits.length<target&&!this.exhausted){try{await this._nextHits();}catch(e){this.onProgress(this,e);if(e.status===401)break;await new Promise(r=>setTimeout(r,3000));}
+      if(this.hits.length<target&&!this.exhausted){try{await this._nextHits();}catch(e){this.onProgress(this,e);if(this.stopped||e.status===401)break;await new Promise(r=>setTimeout(r,3000));}
         continue;}
       if(!this.hits.length)break;
       // 3.1.9: until the first song is found, scan up to 3 releases at once (many have no videos),

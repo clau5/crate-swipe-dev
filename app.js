@@ -20,14 +20,17 @@ const fixture = params.has('fixture') && ['localhost', '127.0.0.1', '[::1]'].inc
 const dryRun = params.has('dryrun');
 const defaults = {genre:'Electronic',style:'Techno',label:'',country:'',y1:'1995',y2:'',startAt:'0',hideSeen:true,autoNext:true,playMode:'explore'};
 let opts = {...defaults, ...storage.get('dx_opts', {})};
-let seen = new Set(storage.get('dx_seen', []));
-let stats = storage.get('dx_stats', {played:0, dead:0, codes:{}, deadIds:[]});
-let deadIds = new Set(stats.deadIds || []);
+for (const key of ['genres','styles']) if (!Array.isArray(opts[key])) delete opts[key];
+const savedSeen = storage.get('dx_seen', []);
+let seen = new Set(Array.isArray(savedSeen) ? savedSeen : []);
+let stats = {played:0, dead:0, ...storage.get('dx_stats', {})};
+if (!stats.codes || typeof stats.codes !== 'object') stats.codes = {};
+let deadIds = new Set(Array.isArray(stats.deadIds) ? stats.deadIds : []);
 const catalogue = new CatalogueClient(sharedCatalogueToken,{dryRun});
 let api, accountAPI, model, guestSession, explorer, fixtureData, connecting = false;
 const discoveryClient = {get:(...args)=>api.get(...args)};
 let videoAvailability = new VideoAvailability({storage});
-let feedGeneration = 0, recoveringAt = null, discoveryError = false, guestServiceUnavailable = false, lastDiscoveryNotice = 0;
+let feedGeneration = 0, recoveringAt = null, discoveryError = false, loadFailed = false, loadTimer;
 let mixed=false, pool = [], cards = [], active = -1, gap = 15, buffer = 30;
 let currentModal = null, returnPlayback = null, setupReturn = null, noticeTimer, opener;
 let releaseSong = null;
@@ -222,7 +225,7 @@ function connect(token, username) {
     if (model) { model.health = 'unknown'; model.changed(); }
     notify('Your Discogs token was rejected. Reconnect in filters.', 10000);
   }, onRateLimit:wait => {
-    if (accountAPI !== client || (cards.length && recoveringAt === null)) return;
+    if (accountAPI !== client || $('#spin').hidden || (cards.length && recoveringAt === null)) return;
     // With no feed yet, explain the delay inline instead of raising a repeated toast.
     if (wait) $('#emptyMsg').textContent = 'Discogs is reconnecting. Retrying…';
     else if ($('#emptyMsg').textContent.startsWith('Discogs is reconnecting.')) $('#emptyMsg').textContent = 'Digging through Discogs…';
@@ -326,10 +329,36 @@ function restoreNext(reopening) {
 }
 addEventListener('pagehide',saveNext);
 document.addEventListener('visibilitychange',() => { if (document.hidden) saveNext(); });
+// Watch the time to a usable card separately from the time to load the app.
+// A slow dig can still succeed while the recovery actions are visible.
+function clearLoad() {
+  clearTimeout(loadTimer);
+  $('#retryDig').hidden = $('#savedDig').hidden = true;
+}
+function offerRecovery(message, connect = false) {
+  clearTimeout(loadTimer);
+  if (digLoading && gate) return setGate(message);
+  $('#empty').hidden = false; $('#spin').hidden = true;
+  $('#emptyMsg').textContent = message;
+  const action = $('#emptyAction');
+  action.textContent = connect ? 'Connect Discogs' : 'Change filters';
+  action.dataset.connect = connect ? '1' : ''; action.hidden = false;
+  $('#retryDig').hidden = false; $('#savedDig').hidden = !reviewItems().length;
+}
+function watchLoad(generation) {
+  clearLoad();
+  loadTimer = setTimeout(() => {
+    if (generation !== feedGeneration || (digCount() && recoveringAt === null)) return;
+    offerRecovery(shareGate ? 'This shared track is taking a while to load.' : 'Still looking for a playable track. You can wait, retry or change filters.');
+  }, 7000);
+}
+$('#retryDig').onclick = () => shareGate && !sharedCard ? startShared() : start(true);
+$('#savedDig').onclick = () => $('#sessionButton').click();
 async function start(reopening=false) {
   if (!model) return;
   if (explorer) explorer.stopped = true;
-  const generation = ++feedGeneration; recoveringAt = null; discoveryError = false; guestServiceUnavailable = false;
+  const generation = ++feedGeneration; recoveringAt = null; discoveryError = false; loadFailed = false;
+  watchLoad(generation);
   observer.disconnect();
   const keep = sharedCard, keepPlaying = !!keep && playing.source === 'feed' && playing.song?.vid === keep.song.vid;
   if (!keepPlaying) { stopPlayers(); playing = {source:'feed',song:null,list:[],index:-1}; }
@@ -351,39 +380,45 @@ async function start(reopening=false) {
     const checks = await Promise.all(fixtureData.songs.map(s => videoAvailability.check(s.vid)));
     if (generation !== feedGeneration) return;
     fixtureData.songs.forEach((s,i) => { if (checks[i] !== false && !deadIds.has(s.vid) && s.vid !== sharedCard?.song.vid) addCard({...s}); });
-    fill(); $('#spin').hidden = true;
+    clearLoad(); fill(); $('#spin').hidden = true;
     if (digLoading && cards.length < 2) setGate('No playable tracks for this dig. Try another filter or reset seen songs.');
     return;
   }
   mixed=searchLanes(opts).length>1;
+  let retryAt = 0;
   const next = new Explorer(discoveryClient, {...opts, years, cache,firstCheckMs:110,hitTarget:model.isGuest?30:300, skipVid:{has:id => deadIds.has(id) || carried.has(id) || id === sharedCard?.song.vid || (opts.hideSeen !== false && seen.has(id))},
     checkVideo:id => videoAvailability.check(id),
-    shouldPause:() => Math.max(0,cards.length-active-1) + poolVariety(pool,cards.slice(-gap).map(c=>c.song),gap) >= buffer,
-    onSongs:(songs, x) => { if (explorer !== x) return; guestServiceUnavailable = false; const choice = primaryPick(songs); pool.push(choice.pick); fill(); saveNext(); },
+    shouldPause:() => Date.now() < retryAt || Math.max(0,cards.length-active-1) + poolVariety(pool,cards.slice(-gap).map(c=>c.song),gap) >= buffer,
+    onSongs:(songs, x) => { if (explorer !== x) return; loadFailed = false; const choice = primaryPick(songs); pool.push(choice.pick); fill(); saveNext(); },
     onProgress:(x, error) => {
       if (explorer !== x || x.stopped) return;
       if (x.total) { gap = adaptiveGap(x.total,x.fetched,x.withSongs); buffer = model.isGuest ? 5 : Math.max(10,2*gap); }
 
-      if (x.done) fill();
-      if (error) {
-        discoveryError = true;
-        if (model.isGuest && !digCount()) {
-          guestServiceUnavailable = true;
-          if (digLoading) setGate('Guest discovery is unavailable right now. Swipe up to keep listening, or try again shortly.');
-          $('#emptyMsg').textContent = 'Guest discovery is unavailable right now. Connect your Discogs account to keep digging.';
-          $('#emptyAction').hidden = false; $('#emptyAction').textContent = 'Connect Discogs'; $('#emptyAction').dataset.connect = '1';
-        }
-        // Background retries stay quiet while there are tracks to browse.
-        if ((!digCount() || recoveringAt !== null) && Date.now()-lastDiscoveryNotice > 60000) {
-          lastDiscoveryNotice = Date.now(); notify('Can’t load tracks right now. Retrying…',10000);
-        }
-      } else discoveryError = false;
+      if (x.done) {
+        fill(); clearLoad();
+        if (recoveringAt !== null && !loadFailed) offerRecovery('No more playable tracks in this dig.');
+      }
+      discoveryError = !!error;
+      if (error?.retryAt) retryAt = error.retryAt;
+      // A single missing release must not suppress the other parallel results.
+      if (error && (!digCount() || recoveringAt !== null) && error.status !== 404) {
+        const denied = error.status === 401 || error.status === 403;
+        loadFailed = true;
+        if (denied || !x.scanned) x.stopped = true;
+        const message = denied ? (model.isGuest ? 'Guest discovery is unavailable right now. Connect your Discogs account to keep digging.' : 'Reconnect Discogs to keep digging.')
+          : error.status === 429 ? 'Discogs is busy. Try again in a moment.'
+          : 'Couldn’t load tracks from Discogs. Check your connection and try again.';
+        offerRecovery(message, denied);
+      }
       if (params.has('debug')) $('#stats').textContent = JSON.stringify({fetched:x.fetched,stats:x.state.stats,gap,buffer,pool:pool.length},null,2);
-      if (x.done && digLoading && !digCount() && !guestServiceUnavailable) setGate(x.total ? 'No playable tracks for this dig. Try another filter or reset seen songs.' : 'No vinyl records found. Try another style or year.');
-      if (x.done && !cards.length && !guestServiceUnavailable) { $('#spin').hidden = true; $('#emptyAction').hidden = false; $('#emptyMsg').textContent = x.total ? 'No playable tracks for this dig. Try another filter or reset seen songs.' : 'No vinyl records found. Try another style or year.'; if(opts.styleMode==='all'||opts.genreMode==='all')$('#emptyMsg').textContent='No playable crossover found. Try Mix in filters.'; }
+      if (x.done && digLoading && !digCount() && !loadFailed) setGate(x.total ? 'No playable tracks for this dig. Try another filter or reset seen songs.' : 'No vinyl records found. Try another style or year.');
+      if (x.done && recoveringAt === null && !cards.length && !loadFailed) { $('#spin').hidden = true; $('#emptyAction').hidden = false; $('#emptyMsg').textContent = x.total ? 'No playable tracks for this dig. Try another filter or reset seen songs.' : 'No vinyl records found. Try another style or year.'; if(opts.styleMode==='all'||opts.genreMode==='all')$('#emptyMsg').textContent='No playable crossover found. Try Mix in filters.'; }
     }});
   for(const card of cards)if(card.song.masterId)next.seenMaster.add(card.song.masterId);
-  explorer = next; next.run().catch(() => notify('Discovery stopped. Change your filters to try again.'));
+  explorer = next;
+  next.run().catch(() => {
+    if (generation === feedGeneration && (!digCount() || recoveringAt !== null)) offerRecovery('Discovery stopped. Retry or change filters.');
+  });
 }
 function fill() {
   while (pool.length && cards.length-active <= (runMode() ? PLAYLIST_MAX : 3)) {
@@ -395,6 +430,7 @@ function fill() {
     const index = recoveringAt; recoveringAt = null;
     $('#feed').scrollTop = cards[index].el.offsetTop; activate(index);
   }
+  if (digCount() && recoveringAt === null) { clearLoad(); $('#spin').hidden = true; }
   if (cards.length && recoveringAt === null) { $('#empty').hidden = true; if (active < 0 && !reviewOpen) activate(0); }
   // First dig card after Apply: drop the gate and land on card 1. Card 0 stays one swipe up.
   if (digLoading && cards.length > 1 && recoveringAt === null && cards[0] === sharedCard) {
@@ -429,12 +465,12 @@ async function loadRelease(id,priority=3) {
   const currentRelease=explorer?.releases.get(id)?.rel;
   if(currentRelease) return currentRelease;
   const hit = await cache.get('r:'+id); if (hit?.v) return hit.v;
-  const raw = await Promise.race([api.get('/releases/'+id,priority),new Promise((_,reject)=>setTimeout(()=>reject(Error('timeout')),20000))]);
+  const raw = await api.get('/releases/'+id,priority);
   const rel = slimRelease(raw); cache.put('r:'+id,rel); return rel;
 }
 // Open a share link: that exact track as card 0, no filters applied; the recipient picks their own dig.
 async function startShared() {
-  shareGate = true; ++feedGeneration;
+  shareGate = true; const generation = ++feedGeneration; watchLoad(generation);
   $('#chip').textContent = 'Pick your dig…';
   $('#empty').hidden = false; $('#spin').hidden = false; $('#emptyAction').hidden = true; $('#emptyMsg').textContent = 'Loading the shared track…';
   let rel = null, song = null;
@@ -443,11 +479,12 @@ async function startShared() {
     if (!fixture) $('#backdrop').style.backgroundImage = `url("https://i.ytimg.com/vi/${share.vid}/hqdefault.jpg")`;
     // Release lookup and the YouTube availability probe run in parallel, not one after the other.
     const [loaded, available] = await Promise.all([loadRelease(share.releaseId).catch(() => null), deadIds.has(share.vid) ? false : videoAvailability.check(share.vid)]);
+    if (generation !== feedGeneration) return;
     rel = loaded; song = sharedSong(rel,share.vid);
     // A video YouTube says is gone stays card 0 (with its YouTube link) instead of resetting the app.
     if (song && available === false) deadIds.add(song.vid);
   }
-  sharePrefillOpts = sharePrefill(rel); $('#spin').hidden = true;
+  clearLoad(); sharePrefillOpts = sharePrefill(rel); $('#spin').hidden = true;
   if (!song) return shareMissing();
   addCard(song); sharedCard = cards[0]; addGate(); fill();
 }
@@ -886,6 +923,7 @@ function discardUnavailable(vid) {
   active = nextIndex-1; recoveringAt = nextIndex;
   stopPlayers(); playing = {source:'feed',song:null,list:[],index:-1}; renderDock();
   $('#empty').hidden = false; $('#spin').hidden = !!(explorer?.done || fixture);
+  if (!explorer?.done && !fixture) watchLoad(feedGeneration);
   $('#emptyMsg').textContent = explorer?.done || fixture ? 'No more playable tracks in this dig.' : 'Finding another playable track…';
   fill();
 }
@@ -1242,9 +1280,9 @@ async function boot() {
   let token; try { token = localStorage.getItem('dx_token'); } catch { /* private browsing */ }
   const username = storage.get('dx_user','');
   if (token && username) connect(token,username);
-  if (share) startShared();
-  else if (token && username) { if (storage.get('dx_opts',null)||opts.style || opts.genre || opts.label) start(true); else { showHome(); openPick(); } }
-  else if (storage.get('dx_opts', null)) start(true); else { showHome(); openPick(); }
+  if (share) await startShared();
+  else if (storage.get('dx_opts', null) || (token && username && (opts.style || opts.genre || opts.label))) await start(true);
+  else { showHome(); openPick(); }
   if (dryRun) notify('Dry run: wantlist changes are simulated.',10000);
 }
 boot().catch(() => { notify('Couldn’t start Crate. Reload to try again.',10000); window.crateBooted = false; window.crateBootFailed?.(); });

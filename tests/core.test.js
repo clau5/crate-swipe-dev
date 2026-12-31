@@ -57,3 +57,36 @@ test('a suspended cache cannot block the first playable result',async()=>{
   await Promise.race([ex.run(),new Promise(resolve=>setTimeout(resolve,700))]);
   assert.equal(found,true);
 });
+test('a stalled public read times out, releases its slot and permits a retry',async t=>{
+  let seen;
+  t.mock.method(globalThis,'fetch',async(url,{signal})=>{
+    if(seen)return new Response('{"id":2}');
+    seen=signal;
+    return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason)));
+  });
+  const api=new Discogs('mock',{readTimeout:50,parallel:1});
+  await assert.rejects(api.get('/database/search?format=Vinyl'),/timed out/);
+  assert.ok(seen.aborted);
+  assert.deepEqual(await api.get('/releases/2'),{id:2});
+});
+test('public reads include the response body and queue in the deadline',async t=>{
+  let requests=0;
+  t.mock.method(globalThis,'fetch',async(url,{signal})=>{
+    requests++;
+    return {ok:true,status:200,text:()=>new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason)))};
+  });
+  const api=new Discogs('mock',{readTimeout:50,parallel:1});
+  const first=api.get('/releases/1');
+  api.readTimeout=10;
+  await assert.rejects(api.get('/releases/2'),/timed out/);
+  await assert.rejects(first,/timed out/);
+  assert.equal(requests,1);
+  assert.equal(api.q.length,0);
+});
+test('rate limited searches report a useful error without retrying for minutes',async t=>{
+  t.mock.method(globalThis,'fetch',async()=>new Response('{}',{status:429,headers:{'Retry-After':'4'}}));
+  const api=new Discogs('mock');
+  await assert.rejects(api.get('/database/search?format=Vinyl'),{status:429});
+  await assert.rejects(api.get('/releases/1'),{status:429});
+  assert.equal(api.count,1);
+});

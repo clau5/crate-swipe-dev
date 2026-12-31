@@ -11,7 +11,7 @@ const browser=await (process.env.BROWSER==='webkit'?webkit:chromium).launch({hea
 const output='test-results/'+(process.env.BROWSER==='webkit'?'webkit/':'');await mkdir(output,{recursive:true});
 const results=[],errors=[],shared=new Set();
 async function check(name,fn){await fn();results.push(name);console.log('PASS '+name);}
-async function setup({existing=false,unavailable=false,dry=false}={}) {
+async function setup({existing=false,unavailable=false,dry=false,stall=false}={}) {
   const context=await browser.newContext({viewport:{width:402,height:874},reducedMotion:'reduce'}),page=await context.newPage();page.setDefaultTimeout(15000);
   const notes=new Map([[11001,'Check price']]);
   const accounts=new Map([['alice',new Map(existing?[[11001,501],[1003,503]]:[])],['bob',new Map()]]),writes=[],personalReads=[],fail=new Set();
@@ -35,6 +35,7 @@ async function setup({existing=false,unavailable=false,dry=false}={}) {
         assert.ok(user || token==='test-shared-token');
         assert.equal(request.method(),'GET');
         assert.equal(url.searchParams.get('format'),'Vinyl');
+        if(stall){stall=false;return;} // intentionally leave the first request unanswered
         if(unavailable)return route.fulfill({status:403,contentType:'application/json',body:'{}'});
         body={pagination:{pages:1,items:2},results:songs.slice(0,2).map(s=>({id:s.releaseId,master_id:s.masterId,type:'release',title:s.artist+' - '+s.releaseTitle,cover_image:'https://images.example.test/cover.png'}))};
       }
@@ -149,9 +150,26 @@ try {
       assert.equal(t.writes.length,0);assert.deepEqual([...shared],prior);
     }finally{await t.context.close();}
   });
+  await check('a stalled search on reopen offers recovery and a retry keeps the filters',async()=>{
+    const t=await setup({stall:true}),{page}=t;
+    try{
+      const filters={genre:'Electronic',style:'Techno',y1:'2001',y2:''};
+      await page.evaluate(f=>localStorage.setItem('dx_opts',JSON.stringify(f)),filters);
+      await page.reload({waitUntil:'domcontentloaded'});
+      await page.locator('#retryDig').waitFor({state:'visible',timeout:12000});
+      assert.equal(await page.locator('#spin').isVisible(),false);
+      await page.locator('#retryDig').click();
+      await page.locator('#dock').waitFor({state:'visible'});
+      assert.equal(await page.locator('#retryDig').isVisible(),false);
+      assert.deepEqual(await page.evaluate(()=>JSON.parse(localStorage.getItem('dx_opts'))),filters);
+      assert.equal(t.writes.length,0);
+    }finally{await t.context.close();}
+  });
   await check('unavailable shared access gives an actionable connection path without erasing finds',async()=>{
     const t=await setup({unavailable:true}),{page}=t;
-    try{await page.locator('#goBtn').click();await page.locator('#emptyAction').waitFor({state:'visible'});assert.equal(await page.locator('#emptyAction').innerText(),'Connect Discogs');assert.match(await page.locator('#emptyMsg').innerText(),/Guest discovery is unavailable/);await page.locator('#emptyAction').click();assert.equal(await page.locator('#setup').isVisible(),true);}finally{await t.context.close();}
+    try{await page.locator('#goBtn').click();await page.locator('#emptyAction').waitFor({state:'visible'});assert.equal(await page.locator('#emptyAction').innerText(),'Connect Discogs');assert.match(await page.locator('#emptyMsg').innerText(),/Guest discovery is unavailable/);
+      assert.equal(await page.locator('#spin').isVisible(),false);
+      assert.equal(await page.locator('#retryDig').isVisible(),true);await page.locator('#emptyAction').click();assert.equal(await page.locator('#setup').isVisible(),true);}finally{await t.context.close();}
   });
   assert.deepEqual(errors,[]);
   await writeFile(output+'guest-browser-report.json',JSON.stringify({browser:process.env.BROWSER||'chromium',results,errors},null,2));
